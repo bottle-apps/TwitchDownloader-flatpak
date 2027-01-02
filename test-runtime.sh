@@ -8,7 +8,12 @@ case "$deps" in *"not found"*) echo "$deps" >&2; exit 1 ;; esac
 case "$deps" in *libgtk-3.so*) ;; *) echo "GTK 3 library missing" >&2; exit 1 ;; esac
 grep -aq gtk_file_chooser_native_new /app/libexec/io.github.bottle_apps.TwitchVODownloader
 grep -aq gtk_native_dialog_run /app/libexec/io.github.bottle_apps.TwitchVODownloader
-/app/bin/twitchvodownloader --self-test
+self_out=$(/app/bin/twitchvodownloader --self-test)
+printf '%s\n' "$self_out"
+case "$self_out" in
+  *"TwitchVODownloader clip handling OK"*) ;;
+  *) echo "Clip handling self-test missing" >&2; exit 1 ;;
+esac
 command -v ffmpeg
 ffmpeg -version >/dev/null
 # The upstream parser can return 1 for help and version.

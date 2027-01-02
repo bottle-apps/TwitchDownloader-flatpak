@@ -1,6 +1,8 @@
+diff --git a/src/ChatDownloader.c b/src/ChatDownloader.c
+index 96b0b92..7c33fc9 100644
 --- a/src/ChatDownloader.c
 +++ b/src/ChatDownloader.c
-@@ -235,6 +235,11 @@
+@@ -235,6 +235,11 @@ static void downloadBtnClicked(uiButton *b, void *data) {
  	char *formatExt = format == 0 ? ".json" : ".txt";
  	char *filter = format == 0 ? "JSON File (*.json)|*.json" : "Text File (*.txt)|*.txt";
  	sprintf(defaultName, "%s%s", title, formatExt);
@@ -12,22 +14,23 @@
  	char *fileName = uiSaveFile(mainwin, NULL, defaultName, filter);
  	uiFreeText(title);
  	if (fileName == NULL) {
-@@ -265,9 +270,9 @@
+@@ -265,9 +270,9 @@ static void downloadBtnClicked(uiButton *b, void *data) {
  		concat(cmd, 1, " -E ");
  	}
  
 -	concat(cmd, 3, " --temp-path \"", getJson(configJson, "tempFolder")->valuestring, "\" ");
--
--	concat(cmd, 3, " -o \"", fileName, "\" ");
 +	appendPath(cmd, " --temp-path ", tempFolder(configJson));
-+
+ 
+-	concat(cmd, 3, " -o \"", fileName, "\" ");
 +	appendPath(cmd, " -o ", fileName);
  	chatOptions->cmd = cmd;
  
  	uiFreeText(fileName);
+diff --git a/src/ChatRender.c b/src/ChatRender.c
+index 2aaa50d..62c93ea 100644
 --- a/src/ChatRender.c
 +++ b/src/ChatRender.c
-@@ -243,23 +243,36 @@
+@@ -243,23 +243,36 @@ uiControl *ChatRenderDrawUi(void) {
  
  static void browseBtnClicked(uiButton *b, void *args) {
  	char *chatFile = uiOpenFile(mainwin, NULL, "JSON File (*.json)|*.json");
@@ -48,8 +51,6 @@
 -	size_t i = 0;
 -	for (; i < strlen(containers[selectedContainer].name); i++) {
 -		name[i + offset] = tolower(containers[selectedContainer].name[i]);
--	}
--	name[i + offset] = '\0';
 +	const char *leaf = strrchr(chatFile, '/');
 +	if (!leaf || !leaf[1] || access(chatFile, R_OK) != 0) {
 +		uiMsgBoxError(mainwin, "Input file", "Select a readable chat file with Browse.");
@@ -71,11 +72,12 @@
 +		free(name);
 +		uiFreeText(chatFile);
 +		return;
-+	}
+ 	}
+-	name[i + offset] = '\0';
  	char *videoFile = uiSaveFile(mainwin, NULL, name, containers[selectedContainer].filter);
  	if (videoFile == NULL) {
  		free(name);
-@@ -270,8 +283,9 @@
+@@ -270,8 +283,9 @@ static void renderBtnClicked(uiButton *b, void *args) {
  	string *cmd = malloc(sizeof(string));
  	*cmd = (string){malloc(sizeof(char) * 100), 0, 100};
  
@@ -87,7 +89,7 @@
  
  	uiFontDescriptor font;
  	uiFontButtonFont(renderOptions->fontOptions, &font);
-@@ -330,7 +344,7 @@
+@@ -330,7 +344,7 @@ static void renderBtnClicked(uiButton *b, void *args) {
  
  	concat(cmd, 5, " --input-args='", inputArgs, "' --output-args='", outputArgs, "' ");
  
@@ -96,17 +98,727 @@
  	renderOptions->cmd = cmd;
  
  	free(fr);
+diff --git a/src/ClipDownloader.c b/src/ClipDownloader.c
+index 248041d..979e4e0 100644
 --- a/src/ClipDownloader.c
 +++ b/src/ClipDownloader.c
-@@ -171,7 +171,7 @@
- 	sprintf(dwnBandwidth, "%d", uiSpinboxValue(clipOptions->dwnBandwidthSpin));
- 	concat(cmd, 2, " --bandwidth ", dwnBandwidth);
+@@ -1,12 +1,40 @@
+ #include "ClipDownloader.h"
+-
+-char qualityArray[5][8];
++#include <glib.h>
++#include <limits.h>
++#include <stdint.h>
++
++typedef struct {
++	char **items;
++	size_t count;
++	size_t capacity;
++} ClipQualityList;
++
++typedef struct {
++	char *broadcaster;
++	char *title;
++	int durationSeconds;
++	char *createdAt;
++	char *thumbnailUrl;
++} ClipMetadata;
++
++static ClipQualityList clipQualities;
+ static ClipOptions *clipOptions;
  
+ static void infoBtnClicked(uiButton *b, void *data);
+ static void downloadBtnClicked(uiButton *b, void *data);
++static void clipQualityListClear(ClipQualityList *list);
++static int clipQualityListAppend(ClipQualityList *list, const char *value);
++static char *formatClipQuality(const char *res, double frameRate);
++static int parseClipQualitiesJson(const char *jsonText, ClipQualityList *out);
++static const char *clipSelectedQuality(const ClipQualityList *list, int selected);
++static string *buildClipDownloadCommand(const char *binaryPath, const char *clipId, const char *quality, int bandwidth, const char *outputPath);
++static char *formatClipDuration(int seconds);
++static void clipMetadataClear(ClipMetadata *meta);
++static int parseClipInfoJson(const char *jsonText, ClipMetadata *out);
++static int decodeThumbnailRgbaToBgra(const unsigned char *data, size_t len, unsigned char **outPixels, int *outWidth, int *outHeight);
++static void clearThumbnail(struct handler *handler);
+ static int setQualities(char *id, uiCombobox *cBox);
+-static void setInfo(char *id);
++static int setInfo(char *id);
+ static void *downloadTask(void *arg);
+ static char *getId(char *link);
+ static void runOnUiThread(void *args);
+@@ -15,7 +43,7 @@ static void handlerMouseCrossed(uiAreaHandler *ah, uiArea *area, int left);
+ static void handlerDragBroken(uiAreaHandler *ah, uiArea *area);
+ static int handlerKeyEvent(uiAreaHandler *ah, uiArea *area, uiAreaKeyEvent *e);
+ static void handlerDraw(uiAreaHandler *ah, uiArea *area, uiAreaDrawParams *p);
+-static void setThumbnail(char *link);
++static void setThumbnail(const char *link);
+ 
+ uiControl *ClipDownloaderDrawUi(void) {
+ 	uiBox *mainVerticalBox = uiNewVerticalBox();
+@@ -131,6 +159,246 @@ uiControl *ClipDownloaderDrawUi(void) {
+ 	return uiControl(mainVerticalBox);
+ }
+ 
++static void clipQualityListClear(ClipQualityList *list) {
++	if (!list)
++		return;
++	for (size_t i = 0; i < list->count; i++)
++		free(list->items[i]);
++	free(list->items);
++	list->items = NULL;
++	list->count = 0;
++	list->capacity = 0;
++}
++
++static int clipQualityListAppend(ClipQualityList *list, const char *value) {
++	if (!list || !value || !*value)
++		return 0;
++	for (size_t i = 0; i < list->count; i++) {
++		if (strcmp(list->items[i], value) == 0)
++			return 1;
++	}
++	if (list->count >= list->capacity) {
++		size_t newCapacity = list->capacity ? list->capacity * 2 : 8;
++		if (newCapacity < list->capacity || newCapacity > SIZE_MAX / sizeof(char *))
++			return 0;
++		char **resized = realloc(list->items, newCapacity * sizeof(char *));
++		if (!resized)
++			return 0;
++		list->items = resized;
++		list->capacity = newCapacity;
++	}
++	char *copy = strdup(value);
++	if (!copy)
++		return 0;
++	list->items[list->count++] = copy;
++	return 1;
++}
++
++static char *formatClipQuality(const char *res, double frameRate) {
++	if (!res || !*res || !isfinite(frameRate))
++		return NULL;
++	size_t resLen = 0;
++	for (const unsigned char *p = (const unsigned char *)res; *p; ++p) {
++		if (!isalnum(*p) && *p != '_' && *p != '-' && *p != '.')
++			return NULL;
++		if (++resLen > 64)
++			return NULL;
++	}
++	long fps = lround(frameRate);
++	if (fps <= 0 || fps > 10000)
++		return NULL;
++	int needed = snprintf(NULL, 0, "%sp%ld", res, fps);
++	if (needed <= 0)
++		return NULL;
++	char *formatted = malloc((size_t)needed + 1);
++	if (!formatted)
++		return NULL;
++	if (snprintf(formatted, (size_t)needed + 1, "%sp%ld", res, fps) != needed) {
++		free(formatted);
++		return NULL;
++	}
++	return formatted;
++}
++
++static int parseClipQualitiesJson(const char *jsonText, ClipQualityList *out) {
++	if (!out)
++		return 0;
++	clipQualityListClear(out);
++	if (!jsonText || !*jsonText)
++		return 0;
++	cJSON *root = cJSON_Parse(jsonText);
++	if (!root)
++		return 0;
++	cJSON *qualities = cJSONUtils_GetPointer(root, "/0/data/clip/videoQualities");
++	if (!cJSON_IsArray(qualities)) {
++		cJSON_Delete(root);
++		return 0;
++	}
++	cJSON *quality = NULL;
++	cJSON_ArrayForEach(quality, qualities) {
++		if (!cJSON_IsObject(quality))
++			continue;
++		cJSON *frItem = getJson(quality, "frameRate");
++		cJSON *resItem = getJson(quality, "quality");
++		if (!cJSON_IsNumber(frItem) || !cJSON_IsString(resItem) || !resItem->valuestring)
++			continue;
++		char *formatted = formatClipQuality(resItem->valuestring, frItem->valuedouble);
++		if (!formatted)
++			continue;
++		int appended = clipQualityListAppend(out, formatted);
++		free(formatted);
++		if (!appended) {
++			clipQualityListClear(out);
++			cJSON_Delete(root);
++			return 0;
++		}
++	}
++	cJSON_Delete(root);
++	return out->count > 0;
++}
++
++static const char *clipSelectedQuality(const ClipQualityList *list, int selected) {
++	if (!list || selected < 0 || (size_t)selected >= list->count)
++		return NULL;
++	return list->items[(size_t)selected];
++}
++
++static string *buildClipDownloadCommand(const char *binaryPath, const char *clipId, const char *quality, int bandwidth, const char *outputPath) {
++	if (!binaryPath || !*binaryPath || !clipId || !*clipId || !quality || !*quality || !outputPath || !*outputPath)
++		return NULL;
++	string *cmd = malloc(sizeof(string));
++	if (!cmd)
++		return NULL;
++	cmd->memory = calloc(100, sizeof(char));
++	if (!cmd->memory) {
++		free(cmd);
++		return NULL;
++	}
++	cmd->used = 0;
++	cmd->size = 100;
++
++	char dwnBandwidth[32];
++	if (snprintf(dwnBandwidth, sizeof(dwnBandwidth), "%d", bandwidth) <= 0) {
++		free(cmd->memory);
++		free(cmd);
++		return NULL;
++	}
++	concat(cmd, 2, (char *)binaryPath, " clipdownload");
++	appendPath(cmd, " -u ", clipId);
++	appendPath(cmd, " -q ", quality);
++	concat(cmd, 2, " --bandwidth ", dwnBandwidth);
++	appendPath(cmd, " -o ", outputPath);
++	return cmd;
++}
++
++static char *formatClipDuration(int seconds) {
++	if (seconds < 0)
++		return NULL;
++	int needed = snprintf(NULL, 0, "%d Seconds", seconds);
++	if (needed <= 0)
++		return NULL;
++	char *text = malloc((size_t)needed + 1);
++	if (!text)
++		return NULL;
++	if (snprintf(text, (size_t)needed + 1, "%d Seconds", seconds) != needed) {
++		free(text);
++		return NULL;
++	}
++	return text;
++}
++
++static void clipMetadataClear(ClipMetadata *meta) {
++	if (!meta)
++		return;
++	free(meta->broadcaster);
++	free(meta->title);
++	free(meta->createdAt);
++	free(meta->thumbnailUrl);
++	memset(meta, 0, sizeof(*meta));
++}
++
++static int parseClipInfoJson(const char *jsonText, ClipMetadata *out) {
++	if (!out)
++		return 0;
++	memset(out, 0, sizeof(*out));
++	if (!jsonText || !*jsonText)
++		return 0;
++	cJSON *root = cJSON_Parse(jsonText);
++	if (!root)
++		return 0;
++	cJSON *clip = cJSONUtils_GetPointer(root, "/data/clip");
++	if (!cJSON_IsObject(clip)) {
++		cJSON_Delete(root);
++		return 0;
++	}
++	cJSON *title = cJSONUtils_GetPointer(root, "/data/clip/title");
++	cJSON *duration = cJSONUtils_GetPointer(root, "/data/clip/durationSeconds");
++	cJSON *createdAt = cJSONUtils_GetPointer(root, "/data/clip/createdAt");
++	cJSON *broadcaster = cJSONUtils_GetPointer(root, "/data/clip/broadcaster/displayName");
++	cJSON *thumbnail = cJSONUtils_GetPointer(root, "/data/clip/thumbnailURL");
++
++	if (!cJSON_IsString(title) || !title->valuestring || !cJSON_IsNumber(duration) || !isfinite(duration->valuedouble) || duration->valuedouble < 0.0 ||
++			duration->valuedouble > (double)INT_MAX || !cJSON_IsString(createdAt) || !createdAt->valuestring || !*createdAt->valuestring) {
++		cJSON_Delete(root);
++		return 0;
++	}
++
++	const char *broadcasterName = (cJSON_IsString(broadcaster) && broadcaster->valuestring && *broadcaster->valuestring) ? broadcaster->valuestring : "Unknown";
++	int hasThumbnail = cJSON_IsString(thumbnail) && thumbnail->valuestring && *thumbnail->valuestring;
++	out->broadcaster = strdup(broadcasterName);
++	out->title = strdup(title->valuestring);
++	out->durationSeconds = (int)lround(duration->valuedouble);
++	out->createdAt = strdup(createdAt->valuestring);
++	if (hasThumbnail)
++		out->thumbnailUrl = strdup(thumbnail->valuestring);
++
++	cJSON_Delete(root);
++	if (!out->broadcaster || !out->title || !out->createdAt || (hasThumbnail && !out->thumbnailUrl)) {
++		clipMetadataClear(out);
++		return 0;
++	}
++	return 1;
++}
++
++static int decodeThumbnailRgbaToBgra(const unsigned char *data, size_t len, unsigned char **outPixels, int *outWidth, int *outHeight) {
++	if (!outPixels || !outWidth || !outHeight)
++		return 0;
++	*outPixels = NULL;
++	*outWidth = 0;
++	*outHeight = 0;
++	if (!data || len == 0 || len > (size_t)INT_MAX)
++		return 0;
++	int x = 0, y = 0, n = 0;
++	unsigned char *pixels = stbi_load_from_memory(data, (int)len, &x, &y, &n, 4);
++	if (!pixels || x <= 0 || y <= 0 || (size_t)x > SIZE_MAX / (size_t)y || ((size_t)x * (size_t)y) > SIZE_MAX / 4) {
++		stbi_image_free(pixels);
++		return 0;
++	}
++	size_t pixelCount = (size_t)x * (size_t)y;
++	for (size_t i = 0; i < pixelCount; i++) {
++		unsigned char red = pixels[i * 4];
++		pixels[i * 4] = pixels[i * 4 + 2];
++		pixels[i * 4 + 2] = red;
++	}
++	*outPixels = pixels;
++	*outWidth = x;
++	*outHeight = y;
++	return 1;
++}
++
++static void clearThumbnail(struct handler *handler) {
++	if (!handler)
++		return;
++	if (handler->img) {
++		uiFreeImageBuffer(handler->img);
++		handler->img = NULL;
++	}
++	stbi_image_free(handler->binaryData);
++	handler->binaryData = NULL;
++	handler->width = 0;
++	handler->height = 0;
++}
++
+ static void infoBtnClicked(uiButton *b, void *data) {
+ 	ClipDownloaderResetUi();
+ 	char *link = uiEntryText(clipOptions->linkEntry);
+@@ -145,7 +413,12 @@ static void infoBtnClicked(uiButton *b, void *data) {
+ 		free(id);
+ 		goto err;
+ 	}
+-	setInfo(id);
++	if (!setInfo(id)) {
++		ClipDownloaderResetUi();
++		uiMsgBoxError(mainwin, "Error", "Failed to load clip info");
++		free(id);
++		goto err;
++	}
+ 	clipOptions->id = id;
+ 	uiControlEnable(uiControl(clipOptions->downloadBtn));
+ err:
+@@ -153,32 +426,45 @@ err:
+ }
+ 
+ static void downloadBtnClicked(uiButton *b, void *data) {
++	const char *selectedQuality = clipSelectedQuality(&clipQualities, uiComboboxSelected(clipOptions->qualities));
++	if (!clipOptions->id || !*clipOptions->id || !selectedQuality) {
++		uiMsgBoxError(mainwin, "Error", "No valid clip quality selected");
++		return;
++	}
+ 	char *title = uiLabelText(clipOptions->titleLabel);
+-	char defaultName[strlen(title) + strlen(".mp4") + 1];
+-	sprintf(defaultName, "%s%s", title, ".mp4");
++	const char *baseTitle = (title && *title) ? title : "clip";
++	int nameLen = snprintf(NULL, 0, "%s.mp4", baseTitle);
++	char *defaultName = nameLen > 0 ? malloc((size_t)nameLen + 1) : NULL;
++	if (!defaultName || snprintf(defaultName, (size_t)nameLen + 1, "%s.mp4", baseTitle) != nameLen) {
++		free(defaultName);
++		uiFreeText(title);
++		uiMsgBoxError(mainwin, "Error", "Could not prepare output filename");
++		return;
++	}
+ 	char *fileName = uiSaveFile(mainwin, NULL, defaultName, "mp4 File (*.mp4)|*.mp4");
++	free(defaultName);
+ 	uiFreeText(title);
+ 	if (fileName == NULL) {
+ 		return;
+ 	}
+ 
+-	string *cmd = malloc(sizeof(string));
+-	*cmd = (string){malloc(sizeof(char) * 100), 0, 100};
+-	concat(cmd, 3, getBinaryPath(), " clipdownload -u ", clipOptions->id);
+-	concat(cmd, 2, " -q ", qualityArray[uiComboboxSelected(clipOptions->qualities)]);
+-
+-	char dwnBandwidth[12];
+-	sprintf(dwnBandwidth, "%d", uiSpinboxValue(clipOptions->dwnBandwidthSpin));
+-	concat(cmd, 2, " --bandwidth ", dwnBandwidth);
+-
 -	concat(cmd, 3, " -o \"", fileName, "\" ");
-+	appendPath(cmd, " -o ", fileName);
++	string *cmd = buildClipDownloadCommand(getBinaryPath(), clipOptions->id, selectedQuality, uiSpinboxValue(clipOptions->dwnBandwidthSpin), fileName);
++	uiFreeText(fileName);
++	if (!cmd) {
++		uiMsgBoxError(mainwin, "Error", "Could not build download command");
++		return;
++	}
  
  	clipOptions->cmd = cmd;
  
+-	uiFreeText(fileName);
+-
+ 	pthread_t thread;
+-	pthread_create(&thread, NULL, downloadTask, data);
++	if (pthread_create(&thread, NULL, downloadTask, data) != 0) {
++		free(clipOptions->cmd->memory);
++		free(clipOptions->cmd);
++		clipOptions->cmd = NULL;
++		uiMsgBoxError(mainwin, "Error", "Could not start download thread");
++		return;
++	}
+ 	pthread_detach(thread);
+ }
+ 
+@@ -227,97 +513,131 @@ static void *downloadTask(void *args) {
+ }
+ 
+ static int setQualities(char *id, uiCombobox *cBox) {
+-	int validID = 1;
+-	cJSON *root = NULL;
+-	cJSON *qualities = NULL;
++	int validID = 0;
+ 	string *qualityRes = getClipQualities(id);
+ 	uiComboboxClear(cBox);
+-	root = cJSON_Parse((char *)qualityRes->memory);
+-	qualities = cJSONUtils_GetPointer(root, "/0/data/clip/videoQualities");
+-	if ((!qualities) || cJSON_IsNull(qualities)) {
+-		validID = 0;
+-		goto err;
++	clipQualityListClear(&clipQualities);
++	if (!qualityRes)
++		return 0;
++	if (qualityRes->memory && parseClipQualitiesJson((const char *)qualityRes->memory, &clipQualities)) {
++		for (size_t i = 0; i < clipQualities.count; i++)
++			uiComboboxAppend(cBox, clipQualities.items[i]);
++		uiComboboxSetSelected(cBox, 0);
++		validID = 1;
+ 	}
+-	cJSON *quality = NULL;
+-	int i = 0;
+-	cJSON_ArrayForEach(quality, qualities) {
+-		int fr = getJson(quality, "frameRate")->valueint;
+-		char *res = getJson(quality, "quality")->valuestring;
+-		char qualityString[8];
+-		sprintf(qualityString, "%sp%d", res, fr);
+-		sprintf(qualityArray[i], "%sp%d", res, fr);
+-		uiComboboxAppend(cBox, qualityString);
+-		i++;
+-	}
+-	uiComboboxSetSelected(cBox, 0);
+-
+-err:
+ 	free(qualityRes->memory);
+ 	free(qualityRes);
+-	cJSON_Delete(root);
+ 	return validID;
+ }
+ 
+-static void setInfo(char *id) {
++static int setInfo(char *id) {
+ 	string *infoRes = getClipInfo(id);
+-	cJSON *root = cJSON_Parse((char *)infoRes->memory);
+-	char duration[11];
+-	uiLabelSetText(clipOptions->nameLabel, cJSONUtils_GetPointer(root, "/data/clip/broadcaster/displayName")->valuestring);
+-	uiLabelSetText(clipOptions->titleLabel, cJSONUtils_GetPointer(root, "/data/clip/title")->valuestring);
+-	sprintf(duration, "%d %s", cJSONUtils_GetPointer(root, "/data/clip/durationSeconds")->valueint, "Seconds");
++	if (!infoRes)
++		return 0;
++	ClipMetadata meta;
++	int ok = infoRes->memory && parseClipInfoJson((const char *)infoRes->memory, &meta);
++	free(infoRes->memory);
++	free(infoRes);
++	if (!ok)
++		return 0;
++
++	char *duration = formatClipDuration(meta.durationSeconds);
++	char *createdLocalTime = getLocalTime(meta.createdAt);
++	if (!duration || !createdLocalTime) {
++		free(duration);
++		free(createdLocalTime);
++		clipMetadataClear(&meta);
++		return 0;
++	}
++
++	uiLabelSetText(clipOptions->nameLabel, meta.broadcaster);
++	uiLabelSetText(clipOptions->titleLabel, meta.title);
+ 	uiLabelSetText(clipOptions->durationLabel, duration);
+-	char *createdLocalTime = getLocalTime(cJSONUtils_GetPointer(root, "/data/clip/createdAt")->valuestring);
+ 	uiLabelSetText(clipOptions->createdLabel, createdLocalTime);
+-	cJSON *thumbnail = cJSONUtils_GetPointer(root, "/data/clip/thumbnailURL");
+-	if (thumbnail)
+-		setThumbnail(thumbnail->valuestring);
++	if (meta.thumbnailUrl)
++		setThumbnail(meta.thumbnailUrl);
+ 
+-	free(infoRes->memory);
+-	free(infoRes);
++	free(duration);
+ 	free(createdLocalTime);
+-	cJSON_Delete(root);
++	clipMetadataClear(&meta);
++	return 1;
+ }
+ 
+ // https://www.cairographics.org/manual/cairo-Image-Surfaces.html#cairo-format-t
+ // stb gets the image in RGBA, but cairo needs it in ARGB, AND in native-endian,
+ // so little-endian, so it will be BGRA so I have to swap the B and the R, the
+ // image is 480x272 so should be fast.
+-static void setThumbnail(char *link) {
+-	int x, y, n;
+-	string *response = requestImage(link);
+-	clipOptions->handler->binaryData = stbi_load_from_memory(response->memory, response->used, &x, &y, &n, 4);
++static void setThumbnail(const char *link) {
++	clearThumbnail(clipOptions->handler);
++	if (!link || !*link) {
++		uiAreaQueueRedrawAll(clipOptions->imageArea);
++		return;
++	}
++	string *response = requestImage((char *)link);
++	if (!response) {
++		uiAreaQueueRedrawAll(clipOptions->imageArea);
++		return;
++	}
++	unsigned char *pixels = NULL;
++	int x = 0, y = 0;
++	int decoded = decodeThumbnailRgbaToBgra(response->memory, response->used, &pixels, &x, &y);
++	free(response->memory);
++	free(response);
++	if (!decoded) {
++		uiAreaQueueRedrawAll(clipOptions->imageArea);
++		return;
++	}
++	uiImageBuffer *img = uiNewImageBuffer(NULL, x, y, 1);
++	if (!img) {
++		stbi_image_free(pixels);
++		uiAreaQueueRedrawAll(clipOptions->imageArea);
++		return;
++	}
++	clipOptions->handler->binaryData = pixels;
+ 	clipOptions->handler->width = x;
+ 	clipOptions->handler->height = y;
+-	for (int i = 0; i < x * y; i++) {
+-		unsigned char red = clipOptions->handler->binaryData[i * 4];
+-		clipOptions->handler->binaryData[i * 4] = clipOptions->handler->binaryData[i * 4 + 2];
+-		clipOptions->handler->binaryData[i * 4 + 2] = red;
+-	}
+-	clipOptions->handler->img = uiNewImageBuffer(NULL, x, y, 1);
++	clipOptions->handler->img = img;
+ 	uiImageBufferUpdate(clipOptions->handler->img, (void *)clipOptions->handler->binaryData);
+ 	uiAreaQueueRedrawAll(clipOptions->imageArea);
+-	free(response->memory);
+-	free(response);
+ }
+ 
+ // TODO: support recieving ID as input
+ static char *getId(char *link) {
++	if (!link || !*link)
++		return NULL;
+ 	regex_t regex;
+-	regcomp(&regex, "twitch[.]tv/[^[:space:]]+/clip/", REG_EXTENDED);
++	if (regcomp(&regex, "twitch[.]tv/[^[:space:]]+/clip/", REG_EXTENDED) != 0)
++		return NULL;
+ 	if (regexec(&regex, link, 0, NULL, 0) && (strstr(link, "clips.twitch.tv/") == NULL)) {
+ 		regfree(&regex);
+ 		return NULL;
+ 	}
+ 
+ 	CURLU *h = curl_url();
+-	CURLUcode uc;
++	if (!h) {
++		regfree(&regex);
++		return NULL;
++	}
+ 	char *path = NULL;
+ 	char *id = NULL;
+ 
+-	uc = curl_url_set(h, CURLUPART_URL, link, 0);
+-	uc = curl_url_get(h, CURLUPART_PATH, &path, 0);
+-	if (!uc) {
+-		id = strdup(strrchr(path, '/') + 1);
++	if (curl_url_set(h, CURLUPART_URL, link, 0) == CURLUE_OK && curl_url_get(h, CURLUPART_PATH, &path, 0) == CURLUE_OK && path) {
++		size_t plen = strlen(path);
++		while (plen > 0 && path[plen - 1] == '/')
++			path[--plen] = '\0';
++		const char *slash = strrchr(path, '/');
++		const char *slug = (slash && slash[1]) ? slash + 1 : NULL;
++		if (slug && *slug) {
++			int validSlug = 1;
++			for (const unsigned char *p = (const unsigned char *)slug; *p; ++p) {
++				if (!isalnum(*p) && *p != '-' && *p != '_') {
++					validSlug = 0;
++					break;
++				}
++			}
++			if (validSlug)
++				id = strdup(slug);
++		}
+ 		curl_free(path);
+ 	}
+ 	curl_url_cleanup(h);
+@@ -371,12 +691,8 @@ void ClipDownloaderResetUi(void) {
+ 		killpg(clipOptions->downloadpid, SIGTERM);
+ 	free(clipOptions->id);
+ 	clipOptions->id = NULL;
+-	stbi_image_free(clipOptions->handler->binaryData);
+-	clipOptions->handler->binaryData = NULL;
+-	if (clipOptions->handler->img) {
+-		uiFreeImageBuffer(clipOptions->handler->img);
+-		clipOptions->handler->img = NULL;
+-	}
++	clearThumbnail(clipOptions->handler);
++	clipQualityListClear(&clipQualities);
+ 	uiComboboxClear(clipOptions->qualities);
+ 	uiLabelSetText(clipOptions->nameLabel, "");
+ 	uiLabelSetText(clipOptions->titleLabel, "");
+@@ -387,6 +703,129 @@ void ClipDownloaderResetUi(void) {
+ 	uiControlDisable(uiControl(clipOptions->downloadBtn));
+ }
+ 
++int clipSelfTest(void) {
++	ClipQualityList list = {0};
++	int ok = 1;
++
++	/* 1. 120 FPS + >5 qualities + fractional FPS + malformed entries */
++	const char *manyQualitiesJson =
++		"[{\"data\":{\"clip\":{\"videoQualities\":["
++		"{\"frameRate\":120,\"quality\":\"2160\"},"
++		"{\"frameRate\":120,\"quality\":\"1440\"},"
++		"{\"frameRate\":120,\"quality\":\"1080\"},"
++		"{\"frameRate\":60.013031005859375,\"quality\":\"720\"},"
++		"{\"frameRate\":30.01904296875,\"quality\":\"480\"},"
++		"{\"frameRate\":30.01904296875,\"quality\":\"360\"},"
++		"{\"frameRate\":29.97,\"quality\":\"160\"},"
++		"{\"frameRate\":null,\"quality\":\"720\"},"
++		"{\"frameRate\":-10,\"quality\":\"480\"},"
++		"{\"frameRate\":60,\"quality\":\"bad;cmd\"},"
++		"{\"frameRate\":60,\"quality\":\"\"}"
++		"]}}}]";
++	ok = ok && parseClipQualitiesJson(manyQualitiesJson, &list);
++	ok = ok && list.count == 7;
++	ok = ok && clipSelectedQuality(&list, 0) && strcmp(clipSelectedQuality(&list, 0), "2160p120") == 0;
++	ok = ok && clipSelectedQuality(&list, 2) && strcmp(clipSelectedQuality(&list, 2), "1080p120") == 0;
++	ok = ok && clipSelectedQuality(&list, 3) && strcmp(clipSelectedQuality(&list, 3), "720p60") == 0;
++	ok = ok && clipSelectedQuality(&list, 6) && strcmp(clipSelectedQuality(&list, 6), "160p30") == 0;
++	ok = ok && clipSelectedQuality(&list, -1) == NULL && clipSelectedQuality(&list, 7) == NULL;
++
++	/* 2. CLI command building & argument parsing with 1080p120 */
++	string *cmd = buildClipDownloadCommand(DEFAULT_PATH, "RoundLongAsteriskBCWarrior-kTQpxhtvBqqbQpNA",
++		clipSelectedQuality(&list, 2), 8192, "/tmp/test clip 120fps.mp4");
++	ok = ok && cmd != NULL && cmd->memory != NULL;
++	if (cmd && cmd->memory) {
++		int argc = 0;
++		char **argv = NULL;
++		ok = ok && g_shell_parse_argv((const char *)cmd->memory, &argc, &argv, NULL);
++		ok = ok && argc == 10 &&
++			strcmp(argv[0], DEFAULT_PATH) == 0 &&
++			strcmp(argv[1], "clipdownload") == 0 &&
++			strcmp(argv[2], "-u") == 0 &&
++			strcmp(argv[3], "RoundLongAsteriskBCWarrior-kTQpxhtvBqqbQpNA") == 0 &&
++			strcmp(argv[4], "-q") == 0 &&
++			strcmp(argv[5], "1080p120") == 0 &&
++			strcmp(argv[6], "--bandwidth") == 0 &&
++			strcmp(argv[7], "8192") == 0 &&
++			strcmp(argv[8], "-o") == 0 &&
++			strcmp(argv[9], "/tmp/test clip 120fps.mp4") == 0;
++		g_strfreev(argv);
++		free(cmd->memory);
++		free(cmd);
++	}
++	clipQualityListClear(&list);
++
++	/* Empty / invalid quality JSON must fail cleanly */
++	ok = ok && !parseClipQualitiesJson("[{\"data\":{\"clip\":{\"videoQualities\":[]}}}]", &list);
++	ok = ok && !parseClipQualitiesJson("{bad json", &list);
++	clipQualityListClear(&list);
++
++	/* 3. Clip duration formatting (>= 100s, 0s, large, negative) and metadata parsing */
++	char *d0 = formatClipDuration(0);
++	char *d39 = formatClipDuration(39);
++	char *d100 = formatClipDuration(100);
++	char *d3600 = formatClipDuration(3600);
++	char *dNeg = formatClipDuration(-1);
++	ok = ok && d0 && strcmp(d0, "0 Seconds") == 0;
++	ok = ok && d39 && strcmp(d39, "39 Seconds") == 0;
++	ok = ok && d100 && strcmp(d100, "100 Seconds") == 0;
++	ok = ok && d3600 && strcmp(d3600, "3600 Seconds") == 0;
++	ok = ok && dNeg == NULL;
++	free(d0);
++	free(d39);
++	free(d100);
++	free(d3600);
++	free(dNeg);
++
++	ClipMetadata meta = {0};
++	const char *longClipJson =
++		"{\"data\":{\"clip\":{\"title\":\"long clip\",\"durationSeconds\":125,"
++		"\"createdAt\":\"2026-09-07T14:16:33Z\",\"broadcaster\":null,\"thumbnailURL\":null}}}";
++	ok = ok && parseClipInfoJson(longClipJson, &meta);
++	ok = ok && strcmp(meta.broadcaster, "Unknown") == 0 && strcmp(meta.title, "long clip") == 0 &&
++		meta.durationSeconds == 125 && meta.thumbnailUrl == NULL;
++	clipMetadataClear(&meta);
++	ok = ok && !parseClipInfoJson("{\"data\":{\"clip\":null}}", &meta);
++	clipMetadataClear(&meta);
++
++	/* 4. Thumbnail decoding: failed/corrupt inputs and valid 1x1 24-bit BMP (R=0x11, G=0x22, B=0x33) */
++	unsigned char *pixels = NULL;
++	int w = 0, h = 0;
++	const unsigned char badThumb[] = "<html>404 Not Found</html>";
++	ok = ok && !decodeThumbnailRgbaToBgra(NULL, 0, &pixels, &w, &h) && pixels == NULL;
++	ok = ok && !decodeThumbnailRgbaToBgra(badThumb, sizeof(badThumb) - 1, &pixels, &w, &h) && pixels == NULL;
++
++	static const unsigned char bmp1x1[] = {
++		0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00,
++		0x28, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
++		0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x13, 0x0B, 0x00, 0x00,
++		0x13, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x33, 0x22, 0x11, 0x00
++	};
++	ok = ok && decodeThumbnailRgbaToBgra(bmp1x1, sizeof(bmp1x1), &pixels, &w, &h);
++	ok = ok && pixels != NULL && w == 1 && h == 1 &&
++		pixels[0] == 0x33 && pixels[1] == 0x22 && pixels[2] == 0x11 && pixels[3] == 0xFF;
++	stbi_image_free(pixels);
++
++	/* 5. URL slug parsing */
++	char *slug1 = getId("https://www.twitch.tv/mamm0n/clip/RoundLongAsteriskBCWarrior-kTQpxhtvBqqbQpNA");
++	char *slug2 = getId("https://www.twitch.tv/kasia_22/clip/AgitatedGloriousEagleArgieB8-2AZqDZqQaeqgtZXI");
++	char *slugBad = getId("https://example.com/not-a-clip");
++	ok = ok && slug1 && strcmp(slug1, "RoundLongAsteriskBCWarrior-kTQpxhtvBqqbQpNA") == 0;
++	ok = ok && slug2 && strcmp(slug2, "AgitatedGloriousEagleArgieB8-2AZqDZqQaeqgtZXI") == 0;
++	ok = ok && slugBad == NULL;
++	free(slug1);
++	free(slug2);
++	free(slugBad);
++
++	if (!ok) {
++		fputs("TwitchVODownloader clip handling self-test failed\n", stderr);
++		return 1;
++	}
++	puts("TwitchVODownloader clip handling OK");
++	return 0;
++}
++
+ static void handlerMouseEvent(uiAreaHandler *ah, uiArea *area, uiAreaMouseEvent *e) {}
+ static void handlerMouseCrossed(uiAreaHandler *ah, uiArea *area, int left) {}
+ static void handlerDragBroken(uiAreaHandler *ah, uiArea *area) {}
+diff --git a/src/ClipDownloader.h b/src/ClipDownloader.h
+index 8e94fe9..9bb89a9 100644
+--- a/src/ClipDownloader.h
++++ b/src/ClipDownloader.h
+@@ -24,3 +24,4 @@ typedef struct {
+ 
+ uiControl *ClipDownloaderDrawUi(void);
+ void ClipDownloaderResetUi(void);
++int clipSelfTest(void);
+diff --git a/src/Preferences.c b/src/Preferences.c
+index 0e0cbff..233e033 100644
 --- a/src/Preferences.c
 +++ b/src/Preferences.c
 @@ -1,6 +1,11 @@
@@ -121,7 +833,7 @@
  
  static int preferencesOnClose(uiWindow *w, void *data);
  static void tempFileBrowseClicked(uiButton *b, void *data);
-@@ -8,6 +13,10 @@
+@@ -8,6 +13,10 @@ static void binaryPathClicked(uiButton *b, void *data);
  static void useCustomBinaryToggled(uiCheckbox *c, void *data);
  
  void ShowPreferences(void) {
@@ -132,7 +844,7 @@
  	uiBox *mainVerticalBox = uiNewVerticalBox();
  	uiBoxSetPadded(mainVerticalBox, 1);
  
-@@ -16,21 +25,17 @@
+@@ -16,21 +25,17 @@ void ShowPreferences(void) {
  	uiForm *tempFolderForm = uiNewForm();
  	uiFormSetPadded(tempFolderForm, 1);
  	uiEntry *tempFolderEntry = uiNewEntry();
@@ -159,7 +871,7 @@
  
  	uiBox *useCustomBinaryBox = uiNewHorizontalBox();
  	uiBoxSetPadded(useCustomBinaryBox, 1);
-@@ -72,7 +77,7 @@
+@@ -72,7 +77,7 @@ void ShowPreferences(void) {
  	uiButtonOnClicked(browseBinaryBtn, binaryPathClicked, customBinaryEntry);
  	uiCheckboxOnToggled(useCustomBinaryCheck, useCustomBinaryToggled, customBinaryBox);
  
@@ -168,7 +880,7 @@
  	uiWindowSetMargined(preferencesWindow, 1);
  	uiWindowSetChild(preferencesWindow, uiControl(mainVerticalBox));
  	uiWindowOnClosing(preferencesWindow, preferencesOnClose, NULL);
-@@ -80,6 +85,16 @@
+@@ -80,6 +85,16 @@ void ShowPreferences(void) {
  }
  
  static int preferencesOnClose(uiWindow *w, void *data) {
@@ -185,7 +897,7 @@
  	char *selectedCustomBinary = uiEntryText(prefOptions->customBinaryEntry);
  	if (strlen(selectedCustomBinary)) {
  		char with_quotes[strlen(selectedCustomBinary) + 2 + 1];
-@@ -88,22 +103,16 @@
+@@ -88,22 +103,16 @@ static int preferencesOnClose(uiWindow *w, void *data) {
  	}
  	uiFreeText(selectedCustomBinary);
  
@@ -211,7 +923,7 @@
  	if (selectedTempFolder == NULL) {
  		return;
  	}
-@@ -112,7 +121,7 @@
+@@ -112,7 +121,7 @@ static void tempFileBrowseClicked(uiButton *b, void *data) {
  }
  
  static void binaryPathClicked(uiButton *b, void *data) {
@@ -220,6 +932,8 @@
  	if (selectedBinaryPath == NULL) {
  		return;
  	}
+diff --git a/src/VodDownloader.c b/src/VodDownloader.c
+index fe7b9ee..4c5e773 100644
 --- a/src/VodDownloader.c
 +++ b/src/VodDownloader.c
 @@ -1,14 +1,15 @@
@@ -240,7 +954,7 @@
  static void setThumbnail(char *link);
  static void *downloadTask(void *args);
  static void runOnUiThread(void *args);
-@@ -88,10 +89,10 @@
+@@ -88,10 +89,10 @@ uiControl *VodDownloaderDrawUi(void) {
  	uiBoxSetPadded(optionsBox, 1);
  	uiBoxAppend(middleHorizontalBox, uiControl(optionsBox), 0);
  
@@ -252,7 +966,7 @@
  	uiFormAppend(qualityForm, "Quality: ", uiControl(qualities), 0);
  	uiBoxAppend(optionsBox, uiControl(qualityForm), 0);
  
-@@ -199,7 +200,8 @@
+@@ -199,7 +200,8 @@ static void infoBtnClicked(uiButton *b, void *data) {
  	VodDownloaderResetUi();
  	char *link = uiEntryText(vodOptions->linkEntry);
  	char *id = getId(link);
@@ -262,7 +976,7 @@
  		uiMsgBoxError(mainwin, "Error", "Invalid Url");
  		goto err;
  	}
-@@ -209,11 +211,11 @@
+@@ -209,11 +211,11 @@ static void infoBtnClicked(uiButton *b, void *data) {
  		free(id);
  		goto err;
  	}
@@ -276,7 +990,7 @@
  err:
  	uiFreeText(link);
  }
-@@ -222,6 +224,11 @@
+@@ -222,6 +224,11 @@ static void downloadBtnClicked(uiButton *b, void *data) {
  	char *title = uiLabelText(vodOptions->titleLabel);
  	char defaultName[strlen(title) + strlen(".mp4") + 1];
  	sprintf(defaultName, "%s%s", title, ".mp4");
@@ -288,7 +1002,7 @@
  	char *fileName = uiSaveFile(mainwin, NULL, defaultName, "mp4 File (*.mp4)|*.mp4");
  	uiFreeText(title);
  	if (fileName == NULL) {
-@@ -236,9 +243,9 @@
+@@ -236,9 +243,9 @@ static void downloadBtnClicked(uiButton *b, void *data) {
  	string *cmd = malloc(sizeof(string));
  	*cmd = (string){malloc(sizeof(char) * 100), 0, 100};
  	concat(cmd, 4, getBinaryPath(), " videodownload -u '", vodOptions->id, "'");
@@ -301,7 +1015,7 @@
  
  	if (uiCheckboxChecked(vodOptions->cropStartCheck)) {
  		char seconds[12];
-@@ -268,7 +275,7 @@
+@@ -268,7 +275,7 @@ static void downloadBtnClicked(uiButton *b, void *data) {
  	if (strlen(OAuth))
  		concat(cmd, 3, " --oauth \"", OAuth, "\" ");
  
@@ -310,7 +1024,7 @@
  	vodOptions->duration = endSec - startSec;
  	vodOptions->cmd = cmd;
  
-@@ -357,45 +364,28 @@
+@@ -357,45 +364,28 @@ static char *getId(char *link) {
  	return id;
  }
  
@@ -372,7 +1086,7 @@
  		validID = 0;
  		goto err;
  	}
-@@ -408,7 +398,7 @@
+@@ -408,7 +398,7 @@ static int setInfo(char *id) {
  	char *createdLocalTime = getLocalTime(cJSONUtils_GetPointer(root, "/data/video/createdAt")->valuestring);
  	uiLabelSetText(vodOptions->createdLabel, createdLocalTime);
  	cJSON *thumbnail = cJSONUtils_GetPointer(root, "/data/video/thumbnailURLs/0");
@@ -381,7 +1095,7 @@
  		setThumbnail(thumbnail->valuestring);
  
  	free(createdLocalTime);
-@@ -426,6 +416,11 @@
+@@ -426,6 +416,11 @@ static void setThumbnail(char *link) {
  	int x, y, n;
  	string *response = requestImage(link);
  	vodOptions->handler->binaryData = stbi_load_from_memory(response->memory, response->used, &x, &y, &n, 4);
@@ -393,7 +1107,7 @@
  	vodOptions->handler->width = x;
  	vodOptions->handler->height = y;
  	for (int i = 0; i < x * y; i++) {
-@@ -453,6 +448,7 @@
+@@ -453,6 +448,7 @@ static void runOnUiThread(void *args) {
  	uiData *data = (uiData *)args;
  	switch (data->flag) {
  	case PREPARE:
@@ -401,7 +1115,7 @@
  		uiControlDisable(uiControl(vodOptions->downloadBtn));
  		uiControlDisable(uiControl(vodOptions->infoBtn));
  		uiLabelSetText(vodOptions->status, "Fetching Video Info [1/5]");
-@@ -482,6 +478,7 @@
+@@ -482,6 +478,7 @@ static void runOnUiThread(void *args) {
  		free(data->buf);
  		break;
  	case FINISH:
@@ -409,7 +1123,7 @@
  		if (WIFEXITED(data->i) && WEXITSTATUS(data->i) == 143)
  			break;
  		if (data->i) {
-@@ -511,7 +508,9 @@
+@@ -511,7 +508,9 @@ void VodDownloaderResetUi(void) {
  		uiFreeImageBuffer(vodOptions->handler->img);
  		vodOptions->handler->img = NULL;
  	}
@@ -420,6 +1134,8 @@
  	uiLabelSetText(vodOptions->nameLabel, "");
  	uiLabelSetText(vodOptions->titleLabel, "");
  	uiLabelSetText(vodOptions->durationLabel, "");
+diff --git a/src/app.c b/src/app.c
+index 6f84879..a11fe7a 100644
 --- a/src/app.c
 +++ b/src/app.c
 @@ -1,4 +1,6 @@
@@ -429,7 +1145,7 @@
  
  // TODO: add about section with some info (like version)
  
-@@ -8,6 +10,7 @@
+@@ -8,6 +10,7 @@ cJSON *configJson;
  
  static void saveConfig(void) {
  	FILE *fp = fopen(configFile, "w");
@@ -437,7 +1153,7 @@
  	char *str = cJSON_Print(configJson);
  	fprintf(fp, "%s\n", str);
  
-@@ -54,19 +57,21 @@
+@@ -54,19 +57,21 @@ static int onShouldQuit(void *data) {
  
  static void setupConfigFile(void) {
  	//  TODO: make this better, e.g. use xdg and error handling
@@ -467,12 +1183,12 @@
  
  	if (getJson(configJson, "useCustomBinary") == NULL) {
  		setJson(configJson, "useCustomBinary", cJSON_CreateNumber(0));
-@@ -80,6 +85,12 @@
+@@ -80,6 +85,12 @@ static void initDefaults(void) {
  static void preferencesClicked(uiMenuItem *i, uiWindow *win, void *data) { ShowPreferences(); }
  
  int main(int argc, char const *argv[]) {
 +	if (argc == 2 && !strcmp(argv[1], "--self-test"))
-+		return vod_self_test() || storageSelfTest();
++		return vod_self_test() || storageSelfTest() || clipSelfTest();
 +	if (writableTempFolder(defaultTempFolder()))
 +		setenv("TMPDIR", defaultTempFolder(), 1);
 +	g_set_prgname("io.github.bottle_apps.TwitchVODownloader");
@@ -480,7 +1196,7 @@
  	uiInitOptions options;
  	const char *err;
  
-@@ -93,6 +104,10 @@
+@@ -93,6 +104,10 @@ int main(int argc, char const *argv[]) {
  
  	setupConfigFile();
  	loadConfig();
@@ -491,7 +1207,7 @@
  	initDefaults();
  
  	uiMenu *menu;
-@@ -104,7 +119,7 @@
+@@ -104,7 +119,7 @@ int main(int argc, char const *argv[]) {
  
  	item = uiMenuAppendQuitItem(menu);
  
@@ -500,18 +1216,20 @@
  	uiWindowSetMargined(mainwin, 1);
  	uiWindowOnClosing(mainwin, onClosing, NULL);
  	uiOnShouldQuit(onShouldQuit, mainwin);
-@@ -112,11 +127,6 @@
- 	uiBox *mainVerticalBox = uiNewVerticalBox();
+@@ -113,11 +128,6 @@ int main(int argc, char const *argv[]) {
  	uiBoxSetPadded(mainVerticalBox, 1);
  	uiWindowSetChild(mainwin, uiControl(mainVerticalBox));
--
+ 
 -	// TODO: probably remove this
 -	uiLabel *update = uiNewLabel("New <a href=\"https://github.com/mohad12211/TwitchDownloader-gui/releases\">Update</a> is available.");
 -	uiBoxAppend(mainVerticalBox, uiControl(update), 0);
 -	uiControlHide(uiControl(update));
- 
+-
  	uiTab *tabs = uiNewTab();
  	uiTabAppend(tabs, "Vod Downloader", VodDownloaderDrawUi());
+ 	uiTabSetMargined(tabs, 0, 1);
+diff --git a/src/utils.c b/src/utils.c
+index 289cc1c..76030f0 100644
 --- a/src/utils.c
 +++ b/src/utils.c
 @@ -1,9 +1,10 @@
@@ -526,7 +1244,7 @@
  	chunk->used = 0;
  	chunk->size = 0;
  	CURL *hnd = curl_easy_init();
-@@ -18,33 +19,17 @@
+@@ -18,33 +19,17 @@ string *performGQLRequest(char *req) {
  	curl_easy_setopt(hnd, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
  	curl_easy_setopt(hnd, CURLOPT_WRITEDATA, (void *)chunk);
  
@@ -563,7 +1281,7 @@
  	chunk->used = 0;
  	chunk->size = 0;
  	CURL *hnd = curl_easy_init();
-@@ -52,114 +37,12 @@
+@@ -52,116 +37,14 @@ string *requestImage(char *link) {
  	curl_easy_setopt(hnd, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
  	curl_easy_setopt(hnd, CURLOPT_WRITEDATA, (void *)chunk);
  
@@ -573,8 +1291,8 @@
  	curl_easy_cleanup(hnd);
  
  	return chunk;
--}
--
+ }
+ 
 -string *getVodAcessToken(const char *id) {
 -	char *base = "{\"operationName\":\"PlaybackAccessToken_Template\",\"query\":\"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: "
 -							 "ID!, $isVod: Boolean!, $playerType: String!) {  streamPlaybackAccessToken(channelName: $login, params: {platform: \\\"web\\\", playerBackend: "
@@ -677,10 +1395,12 @@
 -	free(chunk->memory);
 -	free(chunk);
 -	return list;
- }
- 
+-}
+-
  string *getClipQualities(const char *id) {
-@@ -270,28 +153,35 @@
+ 	char *base = "[{\"operationName\":\"VideoAccessToken_Clip\",\"variables\":{\"slug\":\"%s\"},\"extensions\":{\"persistedQuery\":{"
+ 							 "\"version\":1,\"sha256Hash\":\"36b89d2507fce29e5ca551df756d27c1cfe079e2609642b4390aa4c35796eb11\"}}}]";
+@@ -270,28 +153,35 @@ char *getBinaryPath(void) {
  // popen that gives the pid of the process
  // returns a FILE that reads both stdout and stderr
  FILE *mypopen(const char *cmd, pid_t *pid_ptr) {
@@ -692,10 +1412,10 @@
  
 -	if (pipe(pdes) < 0)
 +	if (!g_shell_parse_argv(cmd, NULL, &argv, NULL))
- 		return NULL;
++		return NULL;
 +	if (pipe(pdes) < 0) {
 +		g_strfreev(argv);
-+		return NULL;
+ 		return NULL;
 +	}
  
  	switch (pid = fork()) {
@@ -713,15 +1433,14 @@
  		dup2(pdes[1], STDERR_FILENO);
  		close(pdes[1]);
 -		execvp("sh", argv);
--	}
 +		execv(argv[0], argv);
 +		_exit(127);
-+	}
+ 	}
 +	g_strfreev(argv);
  	f = fdopen(pdes[0], "r");
  	*pid_ptr = pid;
  	close(pdes[1]);
-@@ -306,51 +196,75 @@
+@@ -306,51 +196,75 @@ int mypclose(FILE *f, pid_t pid) {
  	return returned_pid == -1 ? -1 : pstat;
  }
  
@@ -729,8 +1448,14 @@
 -	list->qualities = malloc(initial_capacity * sizeof(string));
 -	list->count = 0;
 -	list->capacity = initial_capacity;
--}
--
++// Empty tempFolder means "follow this installation's XDG cache directory".
++const char *defaultTempFolder(void) {
++	static char *path;
++	if (!path)
++		path = g_build_filename(g_get_user_cache_dir(), "twitchvodownloader", "tmp", NULL);
++	return path;
+ }
+ 
 -void QualityList_add(QualityList *list, const char *quality_start, size_t quality_len) {
 -	if (list->count >= list->capacity) {
 -		size_t new_capacity = list->capacity * 2;
@@ -754,33 +1479,6 @@
 -
 -	current_quality_string->used = quality_len;
 -	current_quality_string->size = quality_len + 1; // null terminator
--
--	list->count++;
--}
--
--void QualityList_destroy(QualityList *list) {
--	for (size_t i = 0; i < list->count; i++) {
--		if (list->qualities[i].memory != NULL) {
--			free(list->qualities[i].memory);
--		}
--	}
--
--	if (list->qualities != NULL) {
--		free(list->qualities);
--	}
--
--	list->qualities = NULL;
--	list->count = 0;
--	list->capacity = 0;
--}
-+// Empty tempFolder means "follow this installation's XDG cache directory".
-+const char *defaultTempFolder(void) {
-+	static char *path;
-+	if (!path)
-+		path = g_build_filename(g_get_user_cache_dir(), "twitchvodownloader", "tmp", NULL);
-+	return path;
-+}
-+
 +void initTempPreference(cJSON *settings) {
 +	const char *path = cJSON_GetStringValue(getJson(settings, "tempFolder"));
 +	int old = getJson(settings, "tempFolderModeVersion") == NULL;
@@ -789,12 +1487,18 @@
 +	if (old)
 +		setJson(settings, "tempFolderModeVersion", cJSON_CreateNumber(1));
 +}
-+
+ 
+-	list->count++;
 +const char *tempFolder(cJSON *settings) {
 +	const char *path = cJSON_GetStringValue(getJson(settings, "tempFolder"));
 +	return path && *path ? path : defaultTempFolder();
-+}
-+
+ }
+ 
+-void QualityList_destroy(QualityList *list) {
+-	for (size_t i = 0; i < list->count; i++) {
+-		if (list->qualities[i].memory != NULL) {
+-			free(list->qualities[i].memory);
+-		}
 +int writableTempFolder(const char *path) {
 +	if (!path || *path != '/') return 0;
 +	if (!strcmp(path, defaultTempFolder()) && g_mkdir_with_parents(path, 0700) != 0)
@@ -806,11 +1510,13 @@
 +		ok = write(fd, "1", 1) == 1;
 +		if (close(fd) != 0) ok = 0;
 +		if (unlink(probe) != 0) ok = 0;
-+	}
+ 	}
 +	g_free(probe);
 +	return ok;
 +}
-+
+ 
+-	if (list->qualities != NULL) {
+-		free(list->qualities);
 +int storageSelfTest(void) {
 +	const char *base = defaultTempFolder();
 +	cJSON *settings = cJSON_CreateObject();
@@ -835,16 +1541,21 @@
 +	if (!ok) {
 +		fprintf(stderr, "Temporary storage self-test failed for %s\n", base);
 +		return 1;
-+	}
+ 	}
 +	puts("TwitchVODownloader storage OK");
 +	return 0;
 +}
-+
+ 
+-	list->qualities = NULL;
+-	list->count = 0;
+-	list->capacity = 0;
 +void appendPath(string *cmd, const char *option, const char *path) {
 +	char *quoted = g_shell_quote(path);
 +	concat(cmd, 3, (char *)option, quoted, " ");
 +	g_free(quoted);
-+}
+ }
+diff --git a/src/utils.h b/src/utils.h
+index bc85acf..b750d7c 100644
 --- a/src/utils.h
 +++ b/src/utils.h
 @@ -24,7 +24,7 @@
@@ -856,10 +1567,11 @@
  
  typedef enum { PREPARE, DOWNLOADING, VERIFYING, COMBINING, FINALIZING, PROGRESS, LOGGING, FINISH, STATUS } Flags;
  
-@@ -45,16 +45,6 @@
+@@ -44,16 +44,6 @@ typedef struct {
+ 	size_t size;
  } string;
  
- typedef struct {
+-typedef struct {
 -	string *qualities;
 -	size_t count;
 -	size_t capacity;
@@ -869,11 +1581,10 @@
 -void QualityList_add(QualityList *list, const char *quality_start, size_t quality_len);
 -void QualityList_destroy(QualityList *list);
 -
--typedef struct {
+ typedef struct {
  	int i;
  	char *buf;
- 	Flags flag;
-@@ -69,17 +59,20 @@
+@@ -69,17 +59,20 @@ FILE *mypopen(const char *cmd, pid_t *pid);
  int mypclose(FILE *f, pid_t pid);
  string *requestImage(char *link);
  string *performGQLRequest(char *req);
@@ -897,6 +1608,8 @@
 +void appendPath(string *cmd, const char *option, const char *path);
  
  #endif
+diff --git a/ui-src/unix/stddialogs.c b/ui-src/unix/stddialogs.c
+index 5985485..29795b7 100644
 --- a/ui-src/unix/stddialogs.c
 +++ b/ui-src/unix/stddialogs.c
 @@ -9,22 +9,22 @@
@@ -928,7 +1641,7 @@
  	fc = GTK_FILE_CHOOSER(fcd);
  
  	for (i = s = 0; i < 255; i++) {
-@@ -56,23 +56,28 @@
+@@ -56,23 +56,28 @@ static char *filedialog(GtkWindow *parent, GtkFileChooserAction mode, const gcha
  		}
  	}
  
