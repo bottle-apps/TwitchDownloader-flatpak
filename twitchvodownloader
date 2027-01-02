@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+: "${XDG_CONFIG_HOME:=$HOME/.config}"
+export XDG_CONFIG_HOME
+export GTK_USE_PORTAL=1
+if [ "${1:-}" = "--self-test" ]; then exec /app/libexec/io.github.bottle_apps.TwitchVODownloader "$@"; fi
+mkdir -p "$XDG_CONFIG_HOME/twitchvodownloader"
+exec /app/libexec/io.github.bottle_apps.TwitchVODownloader "$@"

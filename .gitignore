@@ -1,0 +1,16 @@
+/.flatpak-builder/
+/build/
+/repo/
+/bundles/
+/logs/
+/artifact.json
+/publication.json
+*.flatpak
+*.flatpak.sha256
+*.log
+*.key
+*.gpg
+*.pem
+.env
+.env.*
+__pycache__/

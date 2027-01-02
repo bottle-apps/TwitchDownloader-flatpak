@@ -1,0 +1,105 @@
+id: io.github.bottle_apps.TwitchVODownloader
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: twitchvodownloader
+finish-args:
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --filesystem=xdg-download
+modules:
+  - name: twitchdownloader-cli
+    only-arches: [x86_64]
+    buildsystem: simple
+    # Preserve the data appended to the self-contained .NET executable.
+    build-options:
+      no-debuginfo: true
+      strip: false
+    build-commands:
+      - |
+        set -eu
+        test "$(find cli -type f -name TwitchDownloaderCLI | wc -l)" -eq 1
+        exe=$(find cli -type f -name TwitchDownloaderCLI)
+        out=/app/libexec/twitchdownloader
+        install -Dm755 "$exe" "$out/TwitchDownloaderCLI"
+        install -m644 COPYRIGHT.txt THIRD-PARTY-LICENSES.txt LICENSE.cli "$out/"
+        install -Dm755 TwitchDownloaderCLI /app/bin/TwitchDownloaderCLI
+        sha256sum "$out/TwitchDownloaderCLI" > "$out/cli.sha256"
+    sources:
+      - type: archive
+        url: https://github.com/lay295/TwitchDownloader/releases/download/1.56.7/TwitchDownloaderCLI-1.56.7-Linux-x64.zip
+        sha256: a56853b291b096687c3bb67f747959cea9b58695fb578a4e5719315f14931926
+        strip-components: 0
+        dest: cli
+      - type: file
+        url: https://raw.githubusercontent.com/lay295/TwitchDownloader/1db4f1b11ebc830de2df8fe139f39dba5f4df739/LICENSE.txt
+        sha256: 79e4262671ee1b3c7d78dbb6d7b4a340de7e5314b4e72fac2268f2c9b73f9a80
+        dest-filename: LICENSE.cli
+      - type: file
+        url: https://raw.githubusercontent.com/lay295/TwitchDownloader/1db4f1b11ebc830de2df8fe139f39dba5f4df739/TwitchDownloaderCore/Resources/TD-License
+        sha256: 0bbe7b0458bed417f70981a598fd257a5fee32fe3e70ccdf178774b9aa0dbf3e
+        dest-filename: COPYRIGHT.txt
+      - type: file
+        url: https://raw.githubusercontent.com/lay295/TwitchDownloader/1db4f1b11ebc830de2df8fe139f39dba5f4df739/TwitchDownloaderCore/Resources/THIRD-PARTY-LICENSES.txt
+        sha256: 826f542cf7f4ee8e06f75876a6066e2ec370b28803b764990b47b9e50cd742ad
+      - type: file
+        path: TwitchDownloaderCLI
+  - name: twitch-downloader-gui
+    only-arches: [x86_64]
+    buildsystem: simple
+    build-commands:
+      - |
+        set -eu
+        cmp ui-src/ui.h libs/ui.h
+        grep -q gtk_file_chooser_native_new ui-src/unix/stddialogs.c
+        grep -q gtk_native_dialog_run ui-src/unix/stddialogs.c
+        rm -f libs/libui.a libs/libuiDebug.a
+        meson setup ui-build ui-src --buildtype=release --default-library=static --wrap-mode=nodownload -Dtests=false -Dexamples=false
+        meson compile -C ui-build -j 2
+        test "$(find ui-build -type f -name libui.a | wc -l)" -eq 1
+        cp "$(find ui-build -type f -name libui.a)" libs/libui.a
+        make -j2 CFLAGS="${CFLAGS:--O2} -std=c99 $(pkg-config --cflags gio-2.0)" LDFLAGS="libs/libui.a $(pkg-config --libs gtk+-3.0 gio-2.0) -ldl -lm -pthread -lcurl"
+        install -Dm755 build/bin/twitch-downloader-gui /app/libexec/io.github.bottle_apps.TwitchVODownloader
+        install -Dm755 twitchvodownloader /app/bin/twitchvodownloader
+        XDG_CACHE_HOME="$PWD/test cache" /app/libexec/io.github.bottle_apps.TwitchVODownloader --self-test
+        install -Dm755 test-runtime.sh /app/libexec/bottle-test-runtime
+        app=io.github.bottle_apps.TwitchVODownloader
+        install -Dm644 "$app.desktop" "/app/share/applications/$app.desktop"
+        install -Dm644 "$app.metainfo.xml" "/app/share/metainfo/$app.metainfo.xml"
+        install -Dm644 "$app.svg" "/app/share/icons/hicolor/scalable/apps/$app.svg"
+        licenses="/app/share/licenses/$app"
+        install -Dm644 libs/base64.h "$licenses/base64.h"
+        install -Dm644 LICENSE "$licenses/COPYING.gui"
+        install -Dm644 packaging/debian/copyright "$licenses/NOTICE.gui"
+        install -Dm644 ui-src/LICENSE.md "$licenses/LICENSE.libui"
+        sha256sum -c /app/libexec/twitchdownloader/cli.sha256
+    sources:
+      - type: git
+        url: https://github.com/mohad12211/twitch-downloader-gui.git
+        commit: fc9b214ad359d13352766c2c877a97e496903a1c
+        disable-submodules: true
+      - type: git
+        url: https://github.com/mohad12211/libui-ng.git
+        commit: e982ce14f8b04b50274ef24e214066efda19395b
+        disable-submodules: true
+        dest: ui-src
+      - type: patch
+        path: flatpak-integration.patch
+      - type: file
+        path: twitchvodownloader
+      - type: file
+        path: vod-quality.h
+        dest: src
+      - type: file
+        path: vod-quality.c
+        dest: src
+      - type: file
+        path: test-runtime.sh
+      - type: file
+        path: io.github.bottle_apps.TwitchVODownloader.desktop
+      - type: file
+        path: io.github.bottle_apps.TwitchVODownloader.metainfo.xml
+      - type: file
+        path: io.github.bottle_apps.TwitchVODownloader.svg

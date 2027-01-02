@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.bottle_apps.TwitchVODownloader</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later AND MIT</project_license>
+  <name>TwitchVODownloader</name>
+  <summary>Save Twitch videos, clips and chat with a choice of video quality</summary>
+  <summary xml:lang="pl">Wybierz jakość nagrania z Twitcha i pobierz film, klip lub czat</summary>
+  <developer id="io.github.bottle_apps"><name>Bottle Apps</name></developer>
+  <url type="homepage">https://github.com/bottle-apps/TwitchVODownloader</url>
+  <url type="vcs-browser">https://github.com/bottle-apps/TwitchVODownloader</url>
+  <description>
+    <p>Enter a Twitch video link, click Get info and choose a quality. Select a time range to save a short sample in Downloads before downloading an entire recording.</p>
+    <p xml:lang="pl">Wklej adres nagrania z Twitcha, kliknij Get info i wybierz jakość. Możesz wskazać przedział czasu i zapisać krótki fragment w katalogu Pobrane.</p>
+    <p>This unofficial application combines the Linux interface by mohad12211 with TwitchDownloaderCLI by lay295. It has its own settings and can be installed alongside Twitch Downloader.</p>
+    <p xml:lang="pl">Ta nieoficjalna aplikacja łączy nakładkę mohad12211 z programem TwitchDownloaderCLI autorstwa lay295. Ma własne ustawienia i może działać obok Twitch Downloadera.</p>
+  </description>
+  <launchable type="desktop-id">io.github.bottle_apps.TwitchVODownloader.desktop</launchable>
+  <provides><binary>TwitchDownloaderCLI</binary></provides>
+  <categories><category>AudioVideo</category><category>Video</category></categories>
+  <releases>
+    <release version="1.56.7-2" date="2027-01-02">
+      <description>
+        <p>Use the system file chooser and an application-specific cache for temporary downloads. Select Use default in Preferences to restore automatic storage.</p>
+        <p xml:lang="pl">Program używa systemowego okna wyboru plików i prywatnej pamięci podręcznej. Przycisk Use default przywraca automatyczny wybór katalogu tymczasowego.</p>
+      </description>
+    </release>
+    <release version="1.56.7" date="2027-01-02">
+      <description><p>First Bottle Apps test build with TwitchDownloaderCLI 1.56.7 and the graphical interface from commit fc9b214. Select a VOD quality after loading video information.</p></description>
+    </release>
+  </releases>
+</component>

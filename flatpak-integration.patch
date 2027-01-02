@@ -1,0 +1,967 @@
+--- a/src/ChatDownloader.c
++++ b/src/ChatDownloader.c
+@@ -235,6 +235,11 @@
+ 	char *formatExt = format == 0 ? ".json" : ".txt";
+ 	char *filter = format == 0 ? "JSON File (*.json)|*.json" : "Text File (*.txt)|*.txt";
+ 	sprintf(defaultName, "%s%s", title, formatExt);
++	if (!writableTempFolder(tempFolder(configJson))) {
++		uiMsgBoxError(mainwin, "Temporary folder unavailable", "Open Edit > Preferences and select Use default or Browse.");
++		uiFreeText(title);
++		return;
++	}
+ 	char *fileName = uiSaveFile(mainwin, NULL, defaultName, filter);
+ 	uiFreeText(title);
+ 	if (fileName == NULL) {
+@@ -265,9 +270,9 @@
+ 		concat(cmd, 1, " -E ");
+ 	}
+ 
+-	concat(cmd, 3, " --temp-path \"", getJson(configJson, "tempFolder")->valuestring, "\" ");
+-
+-	concat(cmd, 3, " -o \"", fileName, "\" ");
++	appendPath(cmd, " --temp-path ", tempFolder(configJson));
++
++	appendPath(cmd, " -o ", fileName);
+ 	chatOptions->cmd = cmd;
+ 
+ 	uiFreeText(fileName);
+--- a/src/ChatRender.c
++++ b/src/ChatRender.c
+@@ -243,23 +243,36 @@
+ 
+ static void browseBtnClicked(uiButton *b, void *args) {
+ 	char *chatFile = uiOpenFile(mainwin, NULL, "JSON File (*.json)|*.json");
+-	uiEntrySetText(renderOptions->filePath, chatFile ? chatFile : "");
++	if (!chatFile) return;
++	uiEntrySetText(renderOptions->filePath, chatFile);
+ 	uiFreeText(chatFile);
+ }
+ 
+ static void renderBtnClicked(uiButton *b, void *args) {
+ 	int selectedContainer = uiComboboxSelected(renderOptions->containersBox);
+ 	char *chatFile = uiEntryText(renderOptions->filePath);
+-	char *name = strdup(strrchr(chatFile, '/') + 1);
+-	// "abcdefg.json"
+-	//          ^
+-	//       strlen-4
+-	int offset = strlen(name) - 4;
+-	size_t i = 0;
+-	for (; i < strlen(containers[selectedContainer].name); i++) {
+-		name[i + offset] = tolower(containers[selectedContainer].name[i]);
+-	}
+-	name[i + offset] = '\0';
++	const char *leaf = strrchr(chatFile, '/');
++	if (!leaf || !leaf[1] || access(chatFile, R_OK) != 0) {
++		uiMsgBoxError(mainwin, "Input file", "Select a readable chat file with Browse.");
++		uiFreeText(chatFile);
++		return;
++	}
++	leaf++;
++	const char *dot = strrchr(leaf, '.');
++	size_t stem = dot && dot != leaf ? (size_t)(dot - leaf) : strlen(leaf);
++	const char *ext = containers[selectedContainer].name;
++	char *name = malloc(stem + strlen(ext) + 2);
++	memcpy(name, leaf, stem);
++	name[stem] = '.';
++	for (size_t i = 0; i < strlen(ext); i++)
++		name[stem + 1 + i] = tolower((unsigned char)ext[i]);
++	name[stem + 1 + strlen(ext)] = '\0';
++	if (!writableTempFolder(tempFolder(configJson))) {
++		uiMsgBoxError(mainwin, "Temporary folder unavailable", "Open Edit > Preferences and select Use default or Browse.");
++		free(name);
++		uiFreeText(chatFile);
++		return;
++	}
+ 	char *videoFile = uiSaveFile(mainwin, NULL, name, containers[selectedContainer].filter);
+ 	if (videoFile == NULL) {
+ 		free(name);
+@@ -270,8 +283,9 @@
+ 	string *cmd = malloc(sizeof(string));
+ 	*cmd = (string){malloc(sizeof(char) * 100), 0, 100};
+ 
+-	concat(cmd, 4, getBinaryPath(), " chatrender -i \"", chatFile, "\" ");
+-	concat(cmd, 3, " --temp-path \"", getJson(configJson, "tempFolder")->valuestring, "\" ");
++	concat(cmd, 2, getBinaryPath(), " chatrender");
++	appendPath(cmd, " -i ", chatFile);
++	appendPath(cmd, " --temp-path ", tempFolder(configJson));
+ 
+ 	uiFontDescriptor font;
+ 	uiFontButtonFont(renderOptions->fontOptions, &font);
+@@ -330,7 +344,7 @@
+ 
+ 	concat(cmd, 5, " --input-args='", inputArgs, "' --output-args='", outputArgs, "' ");
+ 
+-	concat(cmd, 3, " -o \"", videoFile, "\" ");
++	appendPath(cmd, " -o ", videoFile);
+ 	renderOptions->cmd = cmd;
+ 
+ 	free(fr);
+--- a/src/ClipDownloader.c
++++ b/src/ClipDownloader.c
+@@ -171,7 +171,7 @@
+ 	sprintf(dwnBandwidth, "%d", uiSpinboxValue(clipOptions->dwnBandwidthSpin));
+ 	concat(cmd, 2, " --bandwidth ", dwnBandwidth);
+ 
+-	concat(cmd, 3, " -o \"", fileName, "\" ");
++	appendPath(cmd, " -o ", fileName);
+ 
+ 	clipOptions->cmd = cmd;
+ 
+--- a/src/Preferences.c
++++ b/src/Preferences.c
+@@ -1,6 +1,11 @@
+ #include "Preferences.h"
+ 
+ static PreferencesOptions *prefOptions;
++static uiWindow *preferencesWindow;
++
++static void resetTempClicked(uiButton *b, void *data) {
++	uiEntrySetText(uiEntry(data), defaultTempFolder());
++}
+ 
+ static int preferencesOnClose(uiWindow *w, void *data);
+ static void tempFileBrowseClicked(uiButton *b, void *data);
+@@ -8,6 +13,10 @@
+ static void useCustomBinaryToggled(uiCheckbox *c, void *data);
+ 
+ void ShowPreferences(void) {
++	if (preferencesWindow) {
++		uiControlShow(uiControl(preferencesWindow));
++		return;
++	}
+ 	uiBox *mainVerticalBox = uiNewVerticalBox();
+ 	uiBoxSetPadded(mainVerticalBox, 1);
+ 
+@@ -16,21 +25,17 @@
+ 	uiForm *tempFolderForm = uiNewForm();
+ 	uiFormSetPadded(tempFolderForm, 1);
+ 	uiEntry *tempFolderEntry = uiNewEntry();
+-	uiEntrySetText(tempFolderEntry, getJson(configJson, "tempFolder")->valuestring);
++	uiEntrySetText(tempFolderEntry, tempFolder(configJson));
+ 	uiButton *browseTempFolderBtn = uiNewButton("Browse");
+ 	uiFormAppend(tempFolderForm, "Temp Folder:", uiControl(tempFolderEntry), 0);
+ 	uiBoxAppend(tempFolderBox, uiControl(tempFolderForm), 1);
+ 	uiBoxAppend(tempFolderBox, uiControl(browseTempFolderBtn), 0);
+ 	uiBoxAppend(mainVerticalBox, uiControl(tempFolderBox), 0);
+ 
+-	uiBox *clearCacheBox = uiNewHorizontalBox();
+-	uiBoxSetPadded(clearCacheBox, 1);
+-	uiForm *clearCacheForm = uiNewForm();
+-	uiFormSetPadded(clearCacheForm, 1);
+-	uiButton *clearCacheBtn = uiNewButton("Clear Cache");
+-	uiFormAppend(clearCacheForm, "Clear Cache Folder:", uiControl(clearCacheBtn), 0);
+-	uiBoxAppend(clearCacheBox, uiControl(clearCacheForm), 0);
+-	uiBoxAppend(mainVerticalBox, uiControl(clearCacheBox), 0);
++	uiButton *reset = uiNewButton("Use default");
++	uiButtonOnClicked(reset, resetTempClicked, tempFolderEntry);
++	uiBoxAppend(tempFolderBox, uiControl(reset), 0);
++	uiBoxAppend(mainVerticalBox, uiControl(uiNewLabel("The default uses the private application cache. Browse to choose a writable folder.")), 0);
+ 
+ 	uiBox *useCustomBinaryBox = uiNewHorizontalBox();
+ 	uiBoxSetPadded(useCustomBinaryBox, 1);
+@@ -72,7 +77,7 @@
+ 	uiButtonOnClicked(browseBinaryBtn, binaryPathClicked, customBinaryEntry);
+ 	uiCheckboxOnToggled(useCustomBinaryCheck, useCustomBinaryToggled, customBinaryBox);
+ 
+-	uiWindow *preferencesWindow = uiNewWindow("Preferences", 500, 300, 0);
++	preferencesWindow = uiNewWindow("Preferences", 690, 250, 0);
+ 	uiWindowSetMargined(preferencesWindow, 1);
+ 	uiWindowSetChild(preferencesWindow, uiControl(mainVerticalBox));
+ 	uiWindowOnClosing(preferencesWindow, preferencesOnClose, NULL);
+@@ -80,6 +85,16 @@
+ }
+ 
+ static int preferencesOnClose(uiWindow *w, void *data) {
++	char *selected = uiEntryText(prefOptions->tempFolderEntry);
++	const char *path = selected && *selected ? selected : defaultTempFolder();
++	if (!writableTempFolder(path)) {
++		uiMsgBoxError(w, "Temporary folder unavailable",
++			"Cannot create and remove a test file here. Choose a writable folder with Browse or select Use default.");
++		uiFreeText(selected);
++		return 0;
++	}
++	setJson(configJson, "tempFolder", cJSON_CreateString(strcmp(path, defaultTempFolder()) ? path : ""));
++	uiFreeText(selected);
+ 	char *selectedCustomBinary = uiEntryText(prefOptions->customBinaryEntry);
+ 	if (strlen(selectedCustomBinary)) {
+ 		char with_quotes[strlen(selectedCustomBinary) + 2 + 1];
+@@ -88,22 +103,16 @@
+ 	}
+ 	uiFreeText(selectedCustomBinary);
+ 
+-	char *selectedTempFolder = uiEntryText(prefOptions->tempFolderEntry);
+-	if (strlen(selectedTempFolder)) {
+-		setJson(configJson, "tempFolder", cJSON_CreateString(selectedTempFolder));
+-	} else {
+-		setJson(configJson, "tempFolder", cJSON_CreateString("/tmp"));
+-	}
+-	uiFreeText(selectedTempFolder);
+-
+ 	setJson(configJson, "useCustomBinary", cJSON_CreateNumber(uiCheckboxChecked(prefOptions->useCustomBinaryCheck)));
+ 
+ 	free(prefOptions);
++	prefOptions = NULL;
++	preferencesWindow = NULL;
+ 	return 1;
+ }
+ 
+ static void tempFileBrowseClicked(uiButton *b, void *data) {
+-	char *selectedTempFolder = uiOpenFolder(mainwin, NULL);
++	char *selectedTempFolder = uiOpenFolder(preferencesWindow, NULL);
+ 	if (selectedTempFolder == NULL) {
+ 		return;
+ 	}
+@@ -112,7 +121,7 @@
+ }
+ 
+ static void binaryPathClicked(uiButton *b, void *data) {
+-	char *selectedBinaryPath = uiOpenFile(mainwin, NULL, "");
++	char *selectedBinaryPath = uiOpenFile(preferencesWindow, NULL, "");
+ 	if (selectedBinaryPath == NULL) {
+ 		return;
+ 	}
+--- a/src/VodDownloader.c
++++ b/src/VodDownloader.c
+@@ -1,14 +1,15 @@
+ #include "VodDownloader.h"
++#include "vod-quality.h"
+ 
+ static VodOptions *vodOptions;
+-static QualityList qualitiesList;
++static VodVariants qualitiesList;
+ 
+ static void downloadBtnClicked(uiButton *b, void *data);
+ static void infoBtnClicked(uiButton *b, void *data);
+ static void cropToggle(uiCheckbox *c, void *data);
+ static char *getId(char *link);
+ static int setInfo(char *id);
+-static void setQualitites(char *id, uiCombobox *cBox);
++static void qualitiesReady(const VodVariants *variants);
+ static void setThumbnail(char *link);
+ static void *downloadTask(void *args);
+ static void runOnUiThread(void *args);
+@@ -88,10 +89,10 @@
+ 	uiBoxSetPadded(optionsBox, 1);
+ 	uiBoxAppend(middleHorizontalBox, uiControl(optionsBox), 0);
+ 
+-	// TODO: figure out how to add quality option
+ 	uiForm *qualityForm = uiNewForm();
+ 	uiFormSetPadded(qualityForm, 1);
+ 	uiCombobox *qualities = uiNewCombobox();
++	uiControlDisable(uiControl(qualities));
+ 	uiFormAppend(qualityForm, "Quality: ", uiControl(qualities), 0);
+ 	uiBoxAppend(optionsBox, uiControl(qualityForm), 0);
+ 
+@@ -199,7 +200,8 @@
+ 	VodDownloaderResetUi();
+ 	char *link = uiEntryText(vodOptions->linkEntry);
+ 	char *id = getId(link);
+-	if (id == NULL) {
++	if (id == NULL || !*id || strspn(id, "0123456789") != strlen(id)) {
++		free(id);
+ 		uiMsgBoxError(mainwin, "Error", "Invalid Url");
+ 		goto err;
+ 	}
+@@ -209,11 +211,11 @@
+ 		free(id);
+ 		goto err;
+ 	}
+-	setQualitites(id, vodOptions->qualities);
+ 	uiControlEnable(uiControl(vodOptions->cropStartBox));
+ 	uiControlEnable(uiControl(vodOptions->cropEndBox));
+-	uiControlEnable(uiControl(vodOptions->downloadBtn));
+ 	vodOptions->id = id;
++	uiLabelSetText(vodOptions->status, "Loading VOD qualities...");
++	vod_lookup(id, qualitiesReady);
+ err:
+ 	uiFreeText(link);
+ }
+@@ -222,6 +224,11 @@
+ 	char *title = uiLabelText(vodOptions->titleLabel);
+ 	char defaultName[strlen(title) + strlen(".mp4") + 1];
+ 	sprintf(defaultName, "%s%s", title, ".mp4");
++	if (!writableTempFolder(tempFolder(configJson))) {
++		uiMsgBoxError(mainwin, "Temporary folder unavailable", "Open Edit > Preferences and select Use default or Browse.");
++		uiFreeText(title);
++		return;
++	}
+ 	char *fileName = uiSaveFile(mainwin, NULL, defaultName, "mp4 File (*.mp4)|*.mp4");
+ 	uiFreeText(title);
+ 	if (fileName == NULL) {
+@@ -236,9 +243,9 @@
+ 	string *cmd = malloc(sizeof(string));
+ 	*cmd = (string){malloc(sizeof(char) * 100), 0, 100};
+ 	concat(cmd, 4, getBinaryPath(), " videodownload -u '", vodOptions->id, "'");
+-	concat(cmd, 3, " -q \"", qualitiesList.qualities[uiComboboxSelected(vodOptions->qualities)].memory, "\" ");
+-	concat(cmd, 3, " --temp-path \"", getJson(configJson, "tempFolder")->valuestring, "\" ");
+-	concat(cmd, 1, "--collision Overwrite ");
++	concat(cmd, 3, " -q \"", (char *)vod_choice(&qualitiesList, uiComboboxSelected(vodOptions->qualities)), "\" ");
++	appendPath(cmd, " --temp-path ", tempFolder(configJson));
++	concat(cmd, 1, "--collision Rename ");
+ 
+ 	if (uiCheckboxChecked(vodOptions->cropStartCheck)) {
+ 		char seconds[12];
+@@ -268,7 +275,7 @@
+ 	if (strlen(OAuth))
+ 		concat(cmd, 3, " --oauth \"", OAuth, "\" ");
+ 
+-	concat(cmd, 3, " -o \"", fileName, "\" ");
++	appendPath(cmd, " -o ", fileName);
+ 	vodOptions->duration = endSec - startSec;
+ 	vodOptions->cmd = cmd;
+ 
+@@ -357,45 +364,28 @@
+ 	return id;
+ }
+ 
+-static void setQualitites(char *id, uiCombobox *cBox) {
+-	string *accessTokenRes = getVodAcessToken(id);
+-	cJSON *root = cJSON_Parse((char *)accessTokenRes->memory);
+-	const char *value = cJSONUtils_GetPointer(root, "/data/videoPlaybackAccessToken/value")->valuestring;
+-	const char *signature = cJSONUtils_GetPointer(root, "/data/videoPlaybackAccessToken/signature")->valuestring;
+-	if (value && signature) {
+-		qualitiesList = getVodQualities(id, value, signature);
+-		// sort qualities
+-		for (size_t i = 0; i < qualitiesList.count - 1; i++) {
+-			for (size_t j = i + 1; j < qualitiesList.count; j++) {
+-				int qi = atoi((char *)qualitiesList.qualities[i].memory);
+-				int qj = atoi((char *)qualitiesList.qualities[j].memory);
+-				if (qi < qj) {
+-					string temp = qualitiesList.qualities[i];
+-					qualitiesList.qualities[i] = qualitiesList.qualities[j];
+-					qualitiesList.qualities[j] = temp;
+-				}
+-			}
+-		}
+-
+-		if (qualitiesList.count > 0) {
+-			for (size_t i = 0; i < qualitiesList.count; i++) {
+-				uiComboboxAppend(cBox, (char *)qualitiesList.qualities[i].memory);
+-			}
+-			uiComboboxSetSelected(cBox, 0);
+-		} else {
+-			uiMsgBoxError(mainwin, "Error", "No Qualities Found");
+-		}
+-	}
+-	free(accessTokenRes->memory);
+-	free(accessTokenRes);
+-	cJSON_Delete(root);
++static void qualitiesReady(const VodVariants *variants) {
++	qualitiesList = *variants;
++	uiCombobox *box = vodOptions->qualities;
++	uiComboboxClear(box);
++	uiComboboxAppend(box, "Best (automatic)");
++	for (int i = 0; i < variants->count; ++i)
++		uiComboboxAppend(box, variants->options[i].name);
++	uiComboboxSetSelected(box, 0);
++	uiControlEnable(uiControl(box));
++	uiControlEnable(uiControl(vodOptions->downloadBtn));
++	uiLabelSetText(vodOptions->status, variants->count ?
++		"Select quality or keep Best." : "No quality list available. Best will be used.");
+ }
+ 
+ static int setInfo(char *id) {
+ 	int validID = 1;
+ 	string *infoRes = getVodInfo(id);
+ 	cJSON *root = cJSON_Parse((char *)infoRes->memory);
+-	if (cJSON_IsNull(cJSONUtils_GetPointer(root, "/data/video"))) {
++	if (!root || !cJSON_IsString(cJSONUtils_GetPointer(root, "/data/video/title")) ||
++	    !cJSON_IsNumber(cJSONUtils_GetPointer(root, "/data/video/lengthSeconds")) ||
++	    !cJSON_IsString(cJSONUtils_GetPointer(root, "/data/video/createdAt")) ||
++	    !cJSON_IsString(cJSONUtils_GetPointer(root, "/data/video/owner/displayName"))) {
+ 		validID = 0;
+ 		goto err;
+ 	}
+@@ -408,7 +398,7 @@
+ 	char *createdLocalTime = getLocalTime(cJSONUtils_GetPointer(root, "/data/video/createdAt")->valuestring);
+ 	uiLabelSetText(vodOptions->createdLabel, createdLocalTime);
+ 	cJSON *thumbnail = cJSONUtils_GetPointer(root, "/data/video/thumbnailURLs/0");
+-	if (thumbnail)
++	if (cJSON_IsString(thumbnail))
+ 		setThumbnail(thumbnail->valuestring);
+ 
+ 	free(createdLocalTime);
+@@ -426,6 +416,11 @@
+ 	int x, y, n;
+ 	string *response = requestImage(link);
+ 	vodOptions->handler->binaryData = stbi_load_from_memory(response->memory, response->used, &x, &y, &n, 4);
++	if (!vodOptions->handler->binaryData) {
++		free(response->memory);
++		free(response);
++		return;
++	}
+ 	vodOptions->handler->width = x;
+ 	vodOptions->handler->height = y;
+ 	for (int i = 0; i < x * y; i++) {
+@@ -453,6 +448,7 @@
+ 	uiData *data = (uiData *)args;
+ 	switch (data->flag) {
+ 	case PREPARE:
++		uiControlDisable(uiControl(vodOptions->qualities));
+ 		uiControlDisable(uiControl(vodOptions->downloadBtn));
+ 		uiControlDisable(uiControl(vodOptions->infoBtn));
+ 		uiLabelSetText(vodOptions->status, "Fetching Video Info [1/5]");
+@@ -482,6 +478,7 @@
+ 		free(data->buf);
+ 		break;
+ 	case FINISH:
++		uiControlEnable(uiControl(vodOptions->qualities));
+ 		if (WIFEXITED(data->i) && WEXITSTATUS(data->i) == 143)
+ 			break;
+ 		if (data->i) {
+@@ -511,7 +508,9 @@
+ 		uiFreeImageBuffer(vodOptions->handler->img);
+ 		vodOptions->handler->img = NULL;
+ 	}
+-	QualityList_destroy(&qualitiesList);
++	vod_cancel();
++	memset(&qualitiesList, 0, sizeof qualitiesList);
++	uiControlDisable(uiControl(vodOptions->qualities));
+ 	uiLabelSetText(vodOptions->nameLabel, "");
+ 	uiLabelSetText(vodOptions->titleLabel, "");
+ 	uiLabelSetText(vodOptions->durationLabel, "");
+--- a/src/app.c
++++ b/src/app.c
+@@ -1,4 +1,6 @@
+ #include "app.h"
++#include "vod-quality.h"
++#include <glib.h>
+ 
+ // TODO: add about section with some info (like version)
+ 
+@@ -8,6 +10,7 @@
+ 
+ static void saveConfig(void) {
+ 	FILE *fp = fopen(configFile, "w");
++	if (!fp) return;
+ 	char *str = cJSON_Print(configJson);
+ 	fprintf(fp, "%s\n", str);
+ 
+@@ -54,19 +57,21 @@
+ 
+ static void setupConfigFile(void) {
+ 	//  TODO: make this better, e.g. use xdg and error handling
+-	char *HOME = getenv("HOME");
+-	char directory[strlen(HOME) + strlen("/.config/twitch-downloader-gui") + 1];
+-	sprintf(directory, "%s%s", HOME, "/.config/twitch-downloader-gui");
++	char *HOME = getenv("XDG_CONFIG_HOME");
++	if (!HOME || !*HOME) {
++		fputs("XDG_CONFIG_HOME is missing. Run the application launcher.\n", stderr);
++		exit(1);
++	}
++	char directory[strlen(HOME) + strlen("/twitchvodownloader") + 1];
++	sprintf(directory, "%s%s", HOME, "/twitchvodownloader");
+ 	mkdir(directory, 0700);
+-	char file[strlen(directory) + strlen("/twitch-downloader-gui.conf") + 1];
+-	sprintf(file, "%s%s", directory, "/twitch-downloader-gui.json");
++	char file[strlen(directory) + strlen("/twitchvodownloader.json") + 1];
++	sprintf(file, "%s%s", directory, "/twitchvodownloader.json");
+ 	configFile = strdup(file);
+ }
+ 
+ static void initDefaults(void) {
+-	if (getJson(configJson, "tempFolder") == NULL) {
+-		setJson(configJson, "tempFolder", cJSON_CreateString("/tmp"));
+-	}
++	initTempPreference(configJson);
+ 
+ 	if (getJson(configJson, "useCustomBinary") == NULL) {
+ 		setJson(configJson, "useCustomBinary", cJSON_CreateNumber(0));
+@@ -80,6 +85,12 @@
+ static void preferencesClicked(uiMenuItem *i, uiWindow *win, void *data) { ShowPreferences(); }
+ 
+ int main(int argc, char const *argv[]) {
++	if (argc == 2 && !strcmp(argv[1], "--self-test"))
++		return vod_self_test() || storageSelfTest();
++	if (writableTempFolder(defaultTempFolder()))
++		setenv("TMPDIR", defaultTempFolder(), 1);
++	g_set_prgname("io.github.bottle_apps.TwitchVODownloader");
++	g_set_application_name("TwitchVODownloader");
+ 	uiInitOptions options;
+ 	const char *err;
+ 
+@@ -93,6 +104,10 @@
+ 
+ 	setupConfigFile();
+ 	loadConfig();
++	if (!cJSON_IsObject(configJson)) {
++		fputs("Cannot read the existing settings. No changes were saved.\n", stderr);
++		return 1;
++	}
+ 	initDefaults();
+ 
+ 	uiMenu *menu;
+@@ -104,7 +119,7 @@
+ 
+ 	item = uiMenuAppendQuitItem(menu);
+ 
+-	mainwin = uiNewWindow("Twitch Downloader", 1250, 700, 1);
++	mainwin = uiNewWindow("TwitchVODownloader", 1250, 700, 1);
+ 	uiWindowSetMargined(mainwin, 1);
+ 	uiWindowOnClosing(mainwin, onClosing, NULL);
+ 	uiOnShouldQuit(onShouldQuit, mainwin);
+@@ -112,11 +127,6 @@
+ 	uiBox *mainVerticalBox = uiNewVerticalBox();
+ 	uiBoxSetPadded(mainVerticalBox, 1);
+ 	uiWindowSetChild(mainwin, uiControl(mainVerticalBox));
+-
+-	// TODO: probably remove this
+-	uiLabel *update = uiNewLabel("New <a href=\"https://github.com/mohad12211/TwitchDownloader-gui/releases\">Update</a> is available.");
+-	uiBoxAppend(mainVerticalBox, uiControl(update), 0);
+-	uiControlHide(uiControl(update));
+ 
+ 	uiTab *tabs = uiNewTab();
+ 	uiTabAppend(tabs, "Vod Downloader", VodDownloaderDrawUi());
+--- a/src/utils.c
++++ b/src/utils.c
+@@ -1,9 +1,10 @@
+ #include "utils.h"
++#include <glib.h>
+ 
+ // TODO: add error handling
+ string *performGQLRequest(char *req) {
+ 	string *chunk = malloc(sizeof(string));
+-	chunk->memory = malloc(1);
++	chunk->memory = calloc(1, 1);
+ 	chunk->used = 0;
+ 	chunk->size = 0;
+ 	CURL *hnd = curl_easy_init();
+@@ -18,33 +19,17 @@
+ 	curl_easy_setopt(hnd, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+ 	curl_easy_setopt(hnd, CURLOPT_WRITEDATA, (void *)chunk);
+ 
++	curl_easy_setopt(hnd, CURLOPT_CONNECTTIMEOUT, 6L);
++	curl_easy_setopt(hnd, CURLOPT_TIMEOUT, 15L);
+ 	curl_easy_perform(hnd);
+ 	curl_easy_cleanup(hnd);
+ 	curl_slist_free_all(slist1);
+ 	return chunk;
+ }
+ 
+-string *performUsherRequest(char *url) {
+-	string *chunk = malloc(sizeof(string));
+-	chunk->memory = malloc(1);
+-	chunk->used = 0;
+-	chunk->size = 0;
+-	CURL *hnd = curl_easy_init();
+-
+-	curl_easy_setopt(hnd, CURLOPT_CUSTOMREQUEST, "GET");
+-	curl_easy_setopt(hnd, CURLOPT_URL, url);
+-	curl_easy_setopt(hnd, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+-	curl_easy_setopt(hnd, CURLOPT_WRITEDATA, (void *)chunk);
+-
+-	curl_easy_perform(hnd);
+-	curl_easy_cleanup(hnd);
+-
+-	return chunk;
+-}
+-
+ string *requestImage(char *link) {
+ 	string *chunk = malloc(sizeof(string));
+-	chunk->memory = malloc(1);
++	chunk->memory = calloc(1, 1);
+ 	chunk->used = 0;
+ 	chunk->size = 0;
+ 	CURL *hnd = curl_easy_init();
+@@ -52,114 +37,12 @@
+ 	curl_easy_setopt(hnd, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+ 	curl_easy_setopt(hnd, CURLOPT_WRITEDATA, (void *)chunk);
+ 
++	curl_easy_setopt(hnd, CURLOPT_CONNECTTIMEOUT, 6L);
++	curl_easy_setopt(hnd, CURLOPT_TIMEOUT, 15L);
+ 	curl_easy_perform(hnd);
+ 	curl_easy_cleanup(hnd);
+ 
+ 	return chunk;
+-}
+-
+-string *getVodAcessToken(const char *id) {
+-	char *base = "{\"operationName\":\"PlaybackAccessToken_Template\",\"query\":\"query PlaybackAccessToken_Template($login: String!, $isLive: Boolean!, $vodID: "
+-							 "ID!, $isVod: Boolean!, $playerType: String!) {  streamPlaybackAccessToken(channelName: $login, params: {platform: \\\"web\\\", playerBackend: "
+-							 "\\\"mediaplayer\\\", playerType: $playerType}) @include(if: $isLive) {    value    signature    __typename  }  videoPlaybackAccessToken(id: "
+-							 "$vodID, params: {platform: \\\"web\\\", playerBackend: \\\"mediaplayer\\\", playerType: $playerType}) @include(if: $isVod) {    value    "
+-							 "signature    __typename  }}\",\"variables\":{\"isLive\":false,\"login\":\"\",\"isVod\":true,\"vodID\":\"%s\",\"playerType\":\"embed\"}}";
+-	char req[strlen(base) + strlen(id) - 1]; // '%s' counts as 2 more chars, we only need 1 more for null char
+-	sprintf(req, base, id);
+-	return performGQLRequest(req);
+-}
+-
+-QualityList getVodQualities(const char *id, const char *token, const char *sig) {
+-	CURL *hnd = curl_easy_init();
+-	char *escaped_sig = curl_easy_escape(hnd, sig, 0);
+-	char *escaped_token = curl_easy_escape(hnd, token, 0);
+-	char *base = "https://usher.ttvnw.net/vod/"
+-							 "%s.m3u8?sig=%s&token=%s&allow_source=true&allow_audio_only=true&include_unavailable=true&platform=web&player_backend=mediaplayer&playlist_"
+-							 "include_framerate=true&supported_codecs=av1,h265,h264";
+-	size_t url_len = strlen(base) + strlen(id) + strlen(escaped_sig) + strlen(escaped_token) - 5; // 3 '%s' count as 6 chars, we only need 1 more for null char
+-	char url[url_len];
+-	sprintf(url, base, id, escaped_sig, escaped_token);
+-
+-	string *chunk = malloc(sizeof(string));
+-	chunk->memory = malloc(1);
+-	chunk->used = 0;
+-	chunk->size = 0;
+-	printf("Usher URL: %s\n", url);
+-	curl_easy_setopt(hnd, CURLOPT_URL, url);
+-	curl_easy_setopt(hnd, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
+-	curl_easy_setopt(hnd, CURLOPT_WRITEDATA, (void *)chunk);
+-
+-	curl_easy_perform(hnd);
+-	curl_free(escaped_sig);
+-	curl_free(escaped_token);
+-	curl_easy_cleanup(hnd);
+-
+-	// parse m3u8
+-	const char *MEDIA_TAG = "#EXT-X-STREAM-INF";
+-	const size_t MEDIA_TAG_LEN = strlen(MEDIA_TAG);
+-	const char *NAME_ATTR_TAG = "VIDEO=\"";
+-	const size_t NAME_ATTR_TAG_LEN = strlen(NAME_ATTR_TAG);
+-
+-	QualityList list;
+-	QualityList_init(&list, 10);
+-
+-	const char *p = (char *)chunk->memory;
+-	const char *line_end;
+-
+-	while ((line_end = strchr(p, '\n')) != NULL) {
+-		size_t line_len = line_end - p;
+-
+-		if (line_len >= MEDIA_TAG_LEN && strncmp(p, MEDIA_TAG, MEDIA_TAG_LEN) == 0) {
+-			const char *name_attr = strstr(p, NAME_ATTR_TAG);
+-			// Ensure name_attr is found and is within the current line
+-			if (name_attr != NULL && name_attr < p + line_len) {
+-				const char *quality_start = name_attr + NAME_ATTR_TAG_LEN;
+-				const char *quality_end = strchr(quality_start, '"');
+-
+-				// Ensure quality_end is found and is within the current line
+-				if (quality_end != NULL && quality_end < p + line_len) {
+-					size_t quality_len = quality_end - quality_start;
+-					QualityList_add(&list, quality_start, quality_len);
+-				}
+-			}
+-		} else if (strstr(p, "com.amazon.ivs.unavailable-media") != NULL) {
+-			// get the string inside the VALUE attribute
+-
+-			const char *value_attr = strstr(p, "VALUE=\"");
+-			if (value_attr != NULL && value_attr < p + line_len) {
+-				const char *value_start = value_attr + strlen("VALUE=\"");
+-				const char *value_end = strchr(value_start, '"');
+-				if (value_end != NULL && value_end < p + line_len) {
+-					size_t value_len = value_end - value_start;
+-					size_t base64Len = B64_DECODE_LENGTH(value_len) + 1;
+-					char decodedValue[base64Len];
+-					if (b64_decode(value_start, value_len, decodedValue, base64Len) != 0) {
+-						decodedValue[base64Len - 1] = '\0';
+-						cJSON *unavailableJson = cJSON_Parse(decodedValue);
+-						if (unavailableJson != NULL && cJSON_IsArray(unavailableJson)) {
+-							printf("Unavailable qualities found:%s\n", cJSON_Print(unavailableJson));
+-							cJSON *item = NULL;
+-							cJSON_ArrayForEach(item, unavailableJson) {
+-								// [{"NAME":"1440p","BANDWIDTH":9134415,"CODECS":"hev1.1.2.L150.90.0.0.0.0.0,mp4a.40.2","RESOLUTION":"2560x1440","FILTER_REASONS":[],"AUTHORIZATION_REASONS":["AUTHZ_NOT_LOGGED_IN"],"GROUP-ID":"chunked","FRAME-RATE":30}]
+-								// add the name and append to it the fps
+-								cJSON *name = getJson(item, "NAME");
+-								if (name != NULL && cJSON_IsString(name)) {
+-									char qualityWithFps[100];
+-									sprintf(qualityWithFps, "%s", name->valuestring);
+-									QualityList_add(&list, qualityWithFps, strlen(qualityWithFps));
+-								}
+-							}
+-						}
+-					}
+-				}
+-			}
+-		}
+-		p = line_end + 1;
+-	}
+-
+-	free(chunk->memory);
+-	free(chunk);
+-	return list;
+ }
+ 
+ string *getClipQualities(const char *id) {
+@@ -270,28 +153,35 @@
+ // popen that gives the pid of the process
+ // returns a FILE that reads both stdout and stderr
+ FILE *mypopen(const char *cmd, pid_t *pid_ptr) {
+-	char *argv[] = {"sh", "-c", (char *)cmd, NULL};
++	char **argv = NULL;
+ 	FILE *f;
+ 	int pdes[2];
+ 	pid_t pid;
+ 
+-	if (pipe(pdes) < 0)
++	if (!g_shell_parse_argv(cmd, NULL, &argv, NULL))
+ 		return NULL;
++	if (pipe(pdes) < 0) {
++		g_strfreev(argv);
++		return NULL;
++	}
+ 
+ 	switch (pid = fork()) {
+ 	case -1:
++		g_strfreev(argv);
+ 		close(pdes[0]);
+ 		close(pdes[1]);
+ 		return NULL;
+ 	case 0:
+ 		if (setsid() == -1)
+-			return NULL;
++			_exit(126);
+ 		close(pdes[0]);
+ 		dup2(pdes[1], STDOUT_FILENO);
+ 		dup2(pdes[1], STDERR_FILENO);
+ 		close(pdes[1]);
+-		execvp("sh", argv);
+-	}
++		execv(argv[0], argv);
++		_exit(127);
++	}
++	g_strfreev(argv);
+ 	f = fdopen(pdes[0], "r");
+ 	*pid_ptr = pid;
+ 	close(pdes[1]);
+@@ -306,51 +196,75 @@
+ 	return returned_pid == -1 ? -1 : pstat;
+ }
+ 
+-void QualityList_init(QualityList *list, size_t initial_capacity) {
+-	list->qualities = malloc(initial_capacity * sizeof(string));
+-	list->count = 0;
+-	list->capacity = initial_capacity;
+-}
+-
+-void QualityList_add(QualityList *list, const char *quality_start, size_t quality_len) {
+-	if (list->count >= list->capacity) {
+-		size_t new_capacity = list->capacity * 2;
+-		string *new_qualities = realloc(list->qualities, new_capacity * sizeof(string));
+-		list->qualities = new_qualities;
+-		list->capacity = new_capacity;
+-	}
+-
+-	string *current_quality_string = &list->qualities[list->count];
+-
+-	if (strstr(quality_start, "chunked") != NULL) {
+-		// skip chunked qualities
+-		return;
+-	}
+-
+-	current_quality_string->memory = malloc(quality_len + 1);
+-
+-	memcpy(current_quality_string->memory, quality_start, quality_len);
+-
+-	current_quality_string->memory[quality_len] = '\0';
+-
+-	current_quality_string->used = quality_len;
+-	current_quality_string->size = quality_len + 1; // null terminator
+-
+-	list->count++;
+-}
+-
+-void QualityList_destroy(QualityList *list) {
+-	for (size_t i = 0; i < list->count; i++) {
+-		if (list->qualities[i].memory != NULL) {
+-			free(list->qualities[i].memory);
+-		}
+-	}
+-
+-	if (list->qualities != NULL) {
+-		free(list->qualities);
+-	}
+-
+-	list->qualities = NULL;
+-	list->count = 0;
+-	list->capacity = 0;
+-}
++// Empty tempFolder means "follow this installation's XDG cache directory".
++const char *defaultTempFolder(void) {
++	static char *path;
++	if (!path)
++		path = g_build_filename(g_get_user_cache_dir(), "twitchvodownloader", "tmp", NULL);
++	return path;
++}
++
++void initTempPreference(cJSON *settings) {
++	const char *path = cJSON_GetStringValue(getJson(settings, "tempFolder"));
++	int old = getJson(settings, "tempFolderModeVersion") == NULL;
++	if (!path || (old && (!strcmp(path, "/tmp") || !strcmp(path, "/tmp/"))))
++		setJson(settings, "tempFolder", cJSON_CreateString(""));
++	if (old)
++		setJson(settings, "tempFolderModeVersion", cJSON_CreateNumber(1));
++}
++
++const char *tempFolder(cJSON *settings) {
++	const char *path = cJSON_GetStringValue(getJson(settings, "tempFolder"));
++	return path && *path ? path : defaultTempFolder();
++}
++
++int writableTempFolder(const char *path) {
++	if (!path || *path != '/') return 0;
++	if (!strcmp(path, defaultTempFolder()) && g_mkdir_with_parents(path, 0700) != 0)
++		return 0;
++	char *probe = g_build_filename(path, ".tvd-check-XXXXXX", NULL);
++	int fd = mkstemp(probe);
++	int ok = 0;
++	if (fd >= 0) {
++		ok = write(fd, "1", 1) == 1;
++		if (close(fd) != 0) ok = 0;
++		if (unlink(probe) != 0) ok = 0;
++	}
++	g_free(probe);
++	return ok;
++}
++
++int storageSelfTest(void) {
++	const char *base = defaultTempFolder();
++	cJSON *settings = cJSON_CreateObject();
++	initTempPreference(settings);
++	int ok = *base == '/' && !strcmp(tempFolder(settings), base) && writableTempFolder(base);
++	cJSON_Delete(settings);
++	settings = cJSON_CreateObject();
++	setJson(settings, "tempFolder", cJSON_CreateString("/tmp"));
++	setJson(settings, "keep", cJSON_CreateNumber(42));
++	initTempPreference(settings);
++	ok = ok && !strcmp(tempFolder(settings), base) && getJson(settings, "keep")->valueint == 42;
++	setJson(settings, "tempFolder", cJSON_CreateString("/tmp"));
++	initTempPreference(settings);
++	ok = ok && !strcmp(tempFolder(settings), "/tmp");
++	cJSON_Delete(settings);
++	settings = cJSON_CreateObject();
++	const char *custom = "/test/Custom Folder";
++	setJson(settings, "tempFolder", cJSON_CreateString(custom));
++	initTempPreference(settings);
++	ok = ok && !strcmp(tempFolder(settings), custom);
++	cJSON_Delete(settings);
++	if (!ok) {
++		fprintf(stderr, "Temporary storage self-test failed for %s\n", base);
++		return 1;
++	}
++	puts("TwitchVODownloader storage OK");
++	return 0;
++}
++
++void appendPath(string *cmd, const char *option, const char *path) {
++	char *quoted = g_shell_quote(path);
++	concat(cmd, 3, (char *)option, quoted, " ");
++	g_free(quoted);
++}
+--- a/src/utils.h
++++ b/src/utils.h
+@@ -24,7 +24,7 @@
+ #include "../libs/ui.h"
+ 
+ #define MIN(A, B) ((A) < (B) ? (A) : (B))
+-#define DEFAULT_PATH "TwitchDownloaderCLI"
++#define DEFAULT_PATH "/app/bin/TwitchDownloaderCLI"
+ 
+ typedef enum { PREPARE, DOWNLOADING, VERIFYING, COMBINING, FINALIZING, PROGRESS, LOGGING, FINISH, STATUS } Flags;
+ 
+@@ -45,16 +45,6 @@
+ } string;
+ 
+ typedef struct {
+-	string *qualities;
+-	size_t count;
+-	size_t capacity;
+-} QualityList;
+-
+-void QualityList_init(QualityList *list, size_t initial_capacity);
+-void QualityList_add(QualityList *list, const char *quality_start, size_t quality_len);
+-void QualityList_destroy(QualityList *list);
+-
+-typedef struct {
+ 	int i;
+ 	char *buf;
+ 	Flags flag;
+@@ -69,17 +59,20 @@
+ int mypclose(FILE *f, pid_t pid);
+ string *requestImage(char *link);
+ string *performGQLRequest(char *req);
+-string *performUsherRequest(char *req);
+ string *getClipQualities(const char *id);
+ string *getClipInfo(const char *id);
+ string *getVodInfo(const char *id);
+-string *getVodAcessToken(const char *id);
+-QualityList getVodQualities(const char *id, const char *token, const char *sig);
+ char *mygets(char *buf, int n, FILE *f);
+ char *getLocalTime(char *utcTime);
+ void concat(string *str, int count, ...);
+ cJSON *getJson(cJSON *obj, char *name);
+ void setJson(cJSON *obj, char *name, cJSON *item);
+ char *getBinaryPath(void);
++const char *defaultTempFolder(void);
++void initTempPreference(cJSON *settings);
++const char *tempFolder(cJSON *settings);
++int writableTempFolder(const char *path);
++int storageSelfTest(void);
++void appendPath(string *cmd, const char *option, const char *path);
+ 
+ #endif
+--- a/ui-src/unix/stddialogs.c
++++ b/ui-src/unix/stddialogs.c
+@@ -9,22 +9,22 @@
+ static char *filedialog(GtkWindow *parent, GtkFileChooserAction mode, const gchar *confirm,
+ 			const char *defaultPath, const char *defaultName, const char *filter)
+ {
+-	GtkWidget *fcd;
++	GtkFileChooserNative *fcd;
+ 	GtkFileChooser *fc;
+ 	gint response;
+ 	char *filename;
+ 
+ 	gchar _filter[256];
+ 	gchar *fp = &_filter[0];
+-	gchar *fname;
++	gchar *fname = fp;
+ 	gchar *j;
+ 	int i;
+ 	int s;
+ 
+-	fcd = gtk_file_chooser_dialog_new(NULL, parent, mode,
+-		"_Cancel", GTK_RESPONSE_CANCEL,
+-		confirm, GTK_RESPONSE_ACCEPT,
+-		NULL);
++	const char *title = mode == GTK_FILE_CHOOSER_ACTION_SAVE ? "Save File" :
++		(mode == GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER ? "Select Folder" : "Open File");
++	fcd = gtk_file_chooser_native_new(title, parent, mode, confirm, "_Cancel");
++	gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(fcd), TRUE);
+ 	fc = GTK_FILE_CHOOSER(fcd);
+ 
+ 	for (i = s = 0; i < 255; i++) {
+@@ -56,23 +56,28 @@
+ 		}
+ 	}
+ 
+-	gtk_file_chooser_set_local_only(fc, FALSE);
++	gtk_file_chooser_set_local_only(fc, TRUE);
+ 	gtk_file_chooser_set_select_multiple(fc, FALSE);
+-	gtk_file_chooser_set_show_hidden(fc, TRUE);
+-	gtk_file_chooser_set_do_overwrite_confirmation(fc, TRUE);
++	if (mode == GTK_FILE_CHOOSER_ACTION_SAVE)
++		gtk_file_chooser_set_do_overwrite_confirmation(fc, TRUE);
+ 	gtk_file_chooser_set_create_folders(fc, TRUE);
+ 	if (defaultPath != NULL && strlen(defaultPath) > 0)
+ 		gtk_file_chooser_set_current_folder(fc, defaultPath);
+-	if (defaultName != NULL && strlen(defaultName) > 0)
+-		gtk_file_chooser_set_current_name(fc, defaultName);
++	if (defaultName != NULL && *defaultName) {
++		char *suggestion = g_strdup(defaultName);
++		for (char *at = suggestion; *at; ++at)
++			if (*at == '/') *at = '_';
++		gtk_file_chooser_set_current_name(fc, suggestion);
++		g_free(suggestion);
++	}
+ 
+-	response = gtk_dialog_run(GTK_DIALOG(fcd));
++	response = gtk_native_dialog_run(GTK_NATIVE_DIALOG(fcd));
+ 	if (response != GTK_RESPONSE_ACCEPT) {
+-		gtk_widget_destroy(fcd);
++		g_object_unref(fcd);
+ 		return NULL;
+ 	}
+ 	filename = gtk_file_chooser_get_filename(fc);
+-	gtk_widget_destroy(fcd);
++	g_object_unref(fcd);
+ 	return filename;
+ }
+ 

@@ -1,0 +1,23 @@
+{
+  "app_id": "io.github.bottle_apps.TwitchVODownloader",
+  "build_id": "20270102T080036Z-79d65c",
+  "commit": "be4e8177f7a441c08d0fa3a85ca4c315dcde2039d2060d32c1a511477a6b855c",
+  "files": {
+    ".gitignore": "086982114a6a786d76fd4232fdeca216ac2833fae165b489cec221a1d1e7371a",
+    "README.md": "9ea7474f77c0f57556b66336a77fb8ae76c58630f08af2bac3ad69fb11c25723",
+    "TwitchDownloaderCLI": "99a1edd7063408164ef64e5a029e31778d83c87a0cb909871552431e8273f8ad",
+    "bottle.yml": "dc16bf82d1339234ccdf0b98aed8fe827622357ab504e576245f20927c28db66",
+    "flatpak-integration.patch": "e3f75d8a36ccd4241bf064dae325a0fda54e78364027e0de7423a56aa70a2e51",
+    "io.github.bottle_apps.TwitchVODownloader.desktop": "f25692caef31867b18b70042e14066182ff2256b86626389a4958f5b011986af",
+    "io.github.bottle_apps.TwitchVODownloader.metainfo.xml": "d691f792b65ca48b0fe80c3b6840405cff9f8994254080d9be7eeafa66f977b9",
+    "io.github.bottle_apps.TwitchVODownloader.svg": "c280abfa7804df3ac73dfa37b6e81485c1f897acd21854e0ae02fd373f20e707",
+    "io.github.bottle_apps.TwitchVODownloader.yml": "3c08447b573d58ea153ff58e8549baa644f4e3689186e2c1e86f4f58b7772449",
+    "test-runtime.sh": "202f35cced5d522d57df5028b23779d6f87c510ada40f7b4a4bbb7605fbbd90a",
+    "twitchvodownloader": "4517d7d2a6189eb36ba908a7637914db131b399e885d42520a2a574ba622cf09",
+    "vod-quality.c": "baeef28c3442be99c14a9e1ee7a38c6b970d49b22ca1c7ac8f1229b1c044c05a",
+    "vod-quality.h": "a59c593d55e2afdfa6b58054ad1ad2db84d90e113b8c5a039959eff4ab352c30"
+  },
+  "ref": "app/io.github.bottle_apps.TwitchVODownloader/x86_64/stable",
+  "sha256": "71c8c27be12e285a4524fec898916762770e955170d2280a0510da322fa1314d",
+  "version": "1.56.7-2"
+}

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+export DOTNET_BUNDLE_EXTRACT_BASE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/bottle-apps/dotnet"
+mkdir -p "$DOTNET_BUNDLE_EXTRACT_BASE_DIR"
+exec /app/libexec/twitchdownloader/TwitchDownloaderCLI "$@"

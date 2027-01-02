@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=TwitchVODownloader
+Comment=Download Twitch videos, clips and chat
+Comment[pl]=Pobieraj nagrania, klipy i czat z Twitcha
+Exec=twitchvodownloader
+Icon=io.github.bottle_apps.TwitchVODownloader
+Terminal=false
+StartupWMClass=io.github.bottle_apps.TwitchVODownloader
+Categories=AudioVideo;Video;GTK;
+Keywords=Twitch;VOD;Clip;Chat;
+Keywords[pl]=Twitch;VOD;Klip;Czat;
